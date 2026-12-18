@@ -247,6 +247,9 @@ private fun MockBanner(vm: SmartHomeViewModel) {
                 "  ${s.mockModeActive}", color = HomeColors.Amber, fontWeight = FontWeight.Bold,
                 style = MaterialTheme.typography.labelLarge, modifier = Modifier.weight(1f),
             )
+            androidx.compose.material3.TextButton(onClick = vm::goLive) {
+                Text(if (s.home == "الرئيسية") "استخدم أجهزتي" else "Use my devices", color = HomeColors.Amber, fontWeight = FontWeight.Bold)
+            }
             IconButton(onClick = vm::dismissMockBanner) { Icon(Icons.Rounded.Close, s.dismiss, tint = HomeColors.Amber) }
         }
     }

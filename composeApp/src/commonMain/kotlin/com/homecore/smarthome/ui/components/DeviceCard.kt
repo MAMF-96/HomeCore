@@ -58,6 +58,8 @@ fun DeviceCard(
     var dragLevel by remember { mutableStateOf<Float?>(null) }
     var width by remember { mutableStateOf(1) }
     val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+    val latest by androidx.compose.runtime.rememberUpdatedState(device)
+    val commit by androidx.compose.runtime.rememberUpdatedState(onBrightness)
     val shownBrightness = dragLevel?.toInt() ?: device.brightness?.takeIf { device.isOn }
     val s = LocalStrings.current
     val accent = device.accent()
@@ -72,8 +74,8 @@ fun DeviceCard(
             .then(
                 if (dimmable) Modifier.pointerInput(device.id) {
                     detectHorizontalDragGestures(
-                        onDragStart = { dragLevel = (if (device.isOn) device.brightness ?: 0 else 0).toFloat() },
-                        onDragEnd = { dragLevel?.let { onBrightness!!(it.toInt()) }; dragLevel = null },
+                        onDragStart = { dragLevel = (if (latest.isOn) latest.brightness ?: 0 else 0).toFloat() },
+                        onDragEnd = { dragLevel?.let { lvl -> commit?.invoke(lvl.toInt()) }; dragLevel = null },
                         onDragCancel = { dragLevel = null },
                     ) { change, dx ->
                         change.consume()

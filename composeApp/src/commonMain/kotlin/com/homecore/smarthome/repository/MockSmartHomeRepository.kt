@@ -145,6 +145,20 @@ class MockSmartHomeRepository(
         engine.runNow(ruleId)
     }
 
+    override val supportsEditing: Boolean get() = true
+
+    override suspend fun updateDevice(id: String, name: String?, room: RoomId?): Result<Unit> = runCatching {
+        _devices.update { l -> l.map { if (it.id != id) it else it.copy(name = name ?: it.name, nameAr = name ?: it.nameAr, room = room ?: it.room) } }
+    }
+
+    override suspend fun saveScene(scene: SmartScene): Result<Unit> = runCatching {
+        _scenes.update { l -> if (l.any { it.id == scene.id }) l.map { if (it.id == scene.id) scene else it } else l + scene }
+    }
+
+    override suspend fun deleteScene(sceneId: String): Result<Unit> = runCatching {
+        _scenes.update { l -> l.filterNot { it.id == sceneId } }
+    }
+
     override fun discover(): Flow<DiscoveredDevice> = flow {
         logger.log(LogChannel.SYSTEM, LogDirection.OUT, "mDNS + MQTT discovery broadcast", source = source)
         val candidates = listOf(

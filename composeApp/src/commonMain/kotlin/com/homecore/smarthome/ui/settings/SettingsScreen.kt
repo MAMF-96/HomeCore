@@ -15,6 +15,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Hub
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.RecordVoiceOver
 import androidx.compose.material3.Button
@@ -53,7 +54,8 @@ fun SettingsScreen(vm: SmartHomeViewModel, arabic: Boolean) {
     AnimatedContent(page) { p ->
         when (p) {
             "voice" -> VoiceAssistantsScreen(vm, arabic, onBack = { page = "main" })
-            else -> SettingsMain(vm, onOpenVoice = { page = "voice" })
+            "integrations" -> IntegrationsScreen(vm, arabic, onBack = { page = "main" })
+            else -> SettingsMain(vm, onOpenVoice = { page = "voice" }, onOpenIntegrations = { page = "integrations" })
         }
     }
 }
@@ -80,7 +82,7 @@ internal fun SwitchRow(title: String, subtitle: String?, checked: Boolean, onCha
 }
 
 @Composable
-private fun SettingsMain(vm: SmartHomeViewModel, onOpenVoice: () -> Unit) {
+private fun SettingsMain(vm: SmartHomeViewModel, onOpenVoice: () -> Unit, onOpenIntegrations: () -> Unit) {
     val s = LocalStrings.current
     val hub by vm.hubConfig.collectAsState()
     val lang by vm.languageCode.collectAsState()
@@ -116,6 +118,35 @@ private fun SettingsMain(vm: SmartHomeViewModel, onOpenVoice: () -> Unit) {
                         ) { Text(b.label) }
                     }
                 }
+                if (backend == BackendType.LOCAL_HUB) {
+                    val ints by vm.localIntegrations.collectAsState()
+                    val mock by vm.isMockMode.collectAsState()
+                    Text(
+                        if (lang == "ar") "هذا الجهاز هو المحور: يتحكم بأجهزة Zigbee2MQTT وTasmota وShelly وESPHome مباشرة ويشغّل الأتمتة محلياً — بدون Home Assistant ولا سحابة."
+                        else "This device is the hub: it controls Zigbee2MQTT, Tasmota, Shelly and ESPHome directly and runs your automations locally — no Home Assistant, no cloud.",
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    GlassPanel(Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).clickable(onClick = onOpenIntegrations), contentPadding = 14.dp) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Rounded.Hub, null, tint = MaterialTheme.colorScheme.primary)
+                            Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
+                                Text(if (lang == "ar") "التكاملات" else "Integrations", fontWeight = FontWeight.SemiBold)
+                                val online = ints.count { it.health == com.homecore.smarthome.model.IntegrationHealth.Online }
+                                Text(
+                                    if (ints.isEmpty()) (if (lang == "ar") "أضف أول تكامل" else "Add your first integration")
+                                    else (if (lang == "ar") "$online من ${ints.size} متصلة · ${ints.sumOf { it.deviceCount }} جهاز" else "$online of ${ints.size} online · ${ints.sumOf { it.deviceCount }} devices"),
+                                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, null)
+                        }
+                    }
+                    if (mock) Button(onClick = { vm.setHubConfig(hub.copy(backend = BackendType.LOCAL_HUB)); vm.goLive() }) {
+                        Text(if (lang == "ar") "إيقاف المحاكاة واستخدام المحور المحلي" else "Leave Mock Mode & use the Local Hub")
+                    } else if (hub.backend != BackendType.LOCAL_HUB) Button(onClick = { vm.setHubConfig(hub.copy(backend = BackendType.LOCAL_HUB)) }) {
+                        Text(if (lang == "ar") "استخدم المحور المحلي" else "Use the Local Hub")
+                    }
+                }
                 if (backend == BackendType.HOME_ASSISTANT) {
                     Text(
                         if (lang == "ar") "اتصال مباشر بـ Home Assistant عبر WebSocket API. أنشئ «رمز وصول طويل الأمد» من ملفك الشخصي ← الأمان، والصقه في حقل رمز API. أوقف وضع المحاكاة من وضع المطور لاستخدامه."
@@ -123,6 +154,7 @@ private fun SettingsMain(vm: SmartHomeViewModel, onOpenVoice: () -> Unit) {
                         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
+                if (backend != BackendType.LOCAL_HUB) {
                 OutlinedTextField(host, { host = it }, label = { Text(s.host) }, singleLine = true, modifier = Modifier.fillMaxWidth())
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(httpPort, { httpPort = it.filter(Char::isDigit) }, label = { Text(s.httpPort) }, singleLine = true,
@@ -142,6 +174,7 @@ private fun SettingsMain(vm: SmartHomeViewModel, onOpenVoice: () -> Unit) {
                         topicPrefix = prefix.trim(), useTls = tls, apiToken = token.trim(),
                     ))
                 }) { Text(s.save) }
+                }
             }
 
             GlassPanel(Modifier.fillMaxWidth().clip(RoundedCornerShape(24.dp)).clickable(onClick = onOpenVoice)) {

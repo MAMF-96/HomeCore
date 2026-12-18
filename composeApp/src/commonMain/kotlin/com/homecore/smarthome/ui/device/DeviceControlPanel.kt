@@ -1,5 +1,8 @@
 package com.homecore.smarthome.ui.device
 
+import com.homecore.smarthome.model.RoomId
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.Canvas
@@ -102,6 +105,9 @@ fun DeviceControlPanel(
         return
     }
     val accent = device.accent()
+    val editable by vm.supportsEditing.collectAsState()
+    var editing by remember(device.id) { mutableStateOf(false) }
+    if (editing) DeviceEditDialog(device, arabic, onSave = { n, r -> vm.updateDevice(device.id, n, r); editing = false }, onDismiss = { editing = false })
     Column(
         modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp),
@@ -117,6 +123,7 @@ fun DeviceControlPanel(
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
+            if (editable) IconButton(onClick = { editing = true }) { Icon(Icons.Rounded.Edit, if (arabic) "تعديل" else "Edit") }
             if (device.isControllable) {
                 FilledIconButton(
                     onClick = { vm.togglePower(device) },
@@ -388,5 +395,31 @@ private fun DeviceHistory(d: SmartDevice, vm: SmartHomeViewModel, arabic: Boolea
     }
     Section(if (arabic) "سجل الأحداث" else "Logbook") {
         LogbookList(logbook.filter { it.deviceId == d.id }, arabic, max = 12)
+    }
+}
+
+
+/** Rename a device and move it to another room — kept locally even when the device re-announces itself. */
+@Composable
+private fun DeviceEditDialog(device: SmartDevice, arabic: Boolean, onSave: (String, RoomId) -> Unit, onDismiss: () -> Unit) {
+    var name by remember { mutableStateOf(device.displayName(arabic)) }
+    var room by remember { mutableStateOf(device.room) }
+    androidx.compose.ui.window.Dialog(onDismissRequest = onDismiss) {
+        com.homecore.smarthome.ui.components.GlassPanel(Modifier.widthIn(max = 440.dp).fillMaxWidth(), strong = true, opaque = true, contentPadding = 20.dp) {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text(if (arabic) "تعديل الجهاز" else "Edit device", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                androidx.compose.material3.OutlinedTextField(name, { name = it }, label = { Text(if (arabic) "الاسم" else "Name") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                Text(if (arabic) "الغرفة" else "Room", style = MaterialTheme.typography.labelLarge)
+                androidx.compose.foundation.layout.FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    RoomId.entries.filter { it != RoomId.ALL }.forEach { r ->
+                        androidx.compose.material3.FilterChip(selected = room == r, onClick = { room = r }, label = { Text(if (arabic) r.labelAr else r.labelEn) })
+                    }
+                }
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                    androidx.compose.material3.TextButton(onClick = onDismiss) { Text(if (arabic) "إلغاء" else "Cancel") }
+                    androidx.compose.material3.Button(onClick = { onSave(name.trim(), room) }, enabled = name.isNotBlank()) { Text(if (arabic) "حفظ" else "Save") }
+                }
+            }
+        }
     }
 }

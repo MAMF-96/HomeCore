@@ -153,8 +153,10 @@ data class AutomationRule(
 
 @Serializable
 enum class BackendType(val label: String, val defaultPort: Int) {
-    HOMECORE_HUB("HomeCore Hub", 8080),
+    /** The app itself is the hub: talks to MQTT / Shelly / Tasmota / ESPHome directly. */
+    LOCAL_HUB("Local Hub", 0),
     HOME_ASSISTANT("Home Assistant", 8123),
+    HOMECORE_HUB("HomeCore Hub", 8080),
 }
 
 @Serializable

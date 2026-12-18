@@ -50,7 +50,11 @@ class DynamicSmartHomeRepository(
     /** (repository, connection-relevant config) — a change of either triggers a reconnect. */
     private val target = combine(useMock, hubConfig) { m, cfg ->
         val repo = select(m, cfg)
-        repo to (if (m) null else cfg.copy(topicPrefix = ""))
+        repo to when {
+            m -> null
+            cfg.backend == BackendType.LOCAL_HUB -> HubConfig(backend = BackendType.LOCAL_HUB, host = "", httpPort = 0)
+            else -> cfg.copy(topicPrefix = "")
+        }
     }.distinctUntilChanged()
 
     val active: StateFlow<SmartHomeRepository> = target.map { it.first }
@@ -69,7 +73,11 @@ class DynamicSmartHomeRepository(
             target.collect { (next, cfg) ->
                 switchMutex.withLock {
                     previous?.disconnect()
-                    val label = if (cfg == null) "MOCK" else "${cfg.backend.label} @ ${cfg.host}:${cfg.httpPort}"
+                    val label = when {
+                        cfg == null -> "MOCK"
+                        cfg.backend == BackendType.LOCAL_HUB -> cfg.backend.label
+                        else -> "${cfg.backend.label} @ ${cfg.host}:${cfg.httpPort}"
+                    }
                     logger.log(LogChannel.SYSTEM, LogDirection.INFO, "Data source → $label", source = next.source)
                     previous = next
                     next.connect()
@@ -93,4 +101,8 @@ class DynamicSmartHomeRepository(
     override fun discover(): Flow<DiscoveredDevice> = active.value.discover()
     override suspend fun pair(device: DiscoveredDevice, room: RoomId) = active.value.pair(device, room)
     override suspend fun ping() = active.value.ping()
+    override val supportsEditing: Boolean get() = active.value.supportsEditing
+    override suspend fun updateDevice(id: String, name: String?, room: RoomId?) = active.value.updateDevice(id, name, room)
+    override suspend fun saveScene(scene: SmartScene) = active.value.saveScene(scene)
+    override suspend fun deleteScene(sceneId: String) = active.value.deleteScene(sceneId)
 }

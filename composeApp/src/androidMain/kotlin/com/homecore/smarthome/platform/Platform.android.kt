@@ -6,3 +6,14 @@ import io.ktor.client.engine.okhttp.OkHttp
 actual fun httpEngineFactory(): HttpClientEngineFactory<*> = OkHttp
 
 actual fun currentTimeMillis(): Long = System.currentTimeMillis()
+
+
+actual fun localIpv4(): String? = runCatching {
+    java.net.NetworkInterface.getNetworkInterfaces().toList()
+        .filter { it.isUp && !it.isLoopback && !it.isVirtual }
+        .flatMap { it.inetAddresses.toList() }
+        .filterIsInstance<java.net.Inet4Address>()
+        .map { it.hostAddress }
+        .sortedBy { if (it.startsWith("192.168.")) 0 else if (it.startsWith("10.")) 1 else 2 }
+        .firstOrNull()
+}.getOrNull()

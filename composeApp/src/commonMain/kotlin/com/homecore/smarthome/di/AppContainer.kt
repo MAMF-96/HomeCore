@@ -42,12 +42,22 @@ class AppContainer(
     val hubRepository = LiveSmartHomeRepository(appScope, logger, { preferences.hubConfig.value }, httpClient)
     val homeAssistantRepository = HomeAssistantRepository(appScope, logger, { preferences.hubConfig.value }, httpClient)
 
+    /** Plain client for LAN devices: never carries the hub/HA bearer token to third-party devices. */
+    val lanHttpClient = io.ktor.client.HttpClient(httpEngineFactory()) {
+        expectSuccess = false
+        install(io.ktor.client.plugins.HttpTimeout) { requestTimeoutMillis = 6_000; connectTimeoutMillis = 3_000 }
+    }
+    val localHubRepository = com.homecore.smarthome.repository.LocalHubRepository(
+        appScope, logger, preferences, lanHttpClient, notify = { notifications.tryEmit(it) },
+    )
+
     val repository = DynamicSmartHomeRepository(
         scope = appScope,
         mock = mockRepository,
         liveBackends = mapOf(
             BackendType.HOMECORE_HUB to hubRepository,
             BackendType.HOME_ASSISTANT to homeAssistantRepository,
+            BackendType.LOCAL_HUB to localHubRepository,
         ),
         useMock = preferences.isMockModeEnabled,
         hubConfig = preferences.hubConfig,

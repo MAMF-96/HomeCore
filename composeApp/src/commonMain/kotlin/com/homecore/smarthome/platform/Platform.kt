@@ -61,3 +61,6 @@ object NoOpAssistantIntents : AssistantIntentPublisher {
     override fun publishScene(sceneId: String, label: String) = Unit
     override fun publishDevice(deviceId: String, label: String) = Unit
 }
+
+/** This device's private IPv4 address on the LAN (used to pick the subnet to scan), or null if unknown. */
+expect fun localIpv4(): String?

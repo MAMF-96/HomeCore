@@ -70,6 +70,9 @@ fun ScenesScreen(vm: SmartHomeViewModel, arabic: Boolean, expanded: Boolean) {
     val devices by vm.devices.collectAsState()
     var editing by remember { mutableStateOf<AutomationRule?>(null) }
     var creating by remember { mutableStateOf(false) }
+    val editable by vm.supportsEditing.collectAsState()
+    var sceneEdit by remember { mutableStateOf<SmartScene?>(null) }
+    var sceneNew by remember { mutableStateOf(false) }
     val txt = AutomationText(devices, scenes, arabic)
 
     Box(Modifier.fillMaxSize()) {
@@ -81,9 +84,21 @@ fun ScenesScreen(vm: SmartHomeViewModel, arabic: Boolean, expanded: Boolean) {
             modifier = Modifier.fillMaxSize(),
         ) {
             item(span = { GridItemSpan(maxLineSpan) }) {
-                Text(s.oneTapScenes, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(s.oneTapScenes, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                    if (editable) androidx.compose.material3.FilledTonalButton(onClick = { sceneNew = true }) {
+                        Icon(Icons.Rounded.Add, null); Text(if (arabic) " مشهد" else " Scene")
+                    }
+                }
             }
-            items(scenes, key = { it.id }) { scene -> SceneCard(scene, arabic, s.run) { vm.runScene(scene.id) } }
+            items(scenes, key = { it.id }) { scene ->
+                Box {
+                    SceneCard(scene, arabic, s.run) { vm.runScene(scene.id) }
+                    if (editable) androidx.compose.material3.IconButton(onClick = { sceneEdit = scene }, modifier = Modifier.align(Alignment.TopEnd)) {
+                        Icon(Icons.Rounded.Edit, if (arabic) "تعديل" else "Edit", modifier = Modifier.size(18.dp))
+                    }
+                }
+            }
             item(span = { GridItemSpan(maxLineSpan) }) {
                 Text(s.automations, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 12.dp))
             }
@@ -102,6 +117,16 @@ fun ScenesScreen(vm: SmartHomeViewModel, arabic: Boolean, expanded: Boolean) {
             icon = { Icon(Icons.Rounded.Add, null) },
             text = { Text(if (arabic) "أتمتة" else "Automation") },
             modifier = Modifier.align(Alignment.BottomEnd).padding(20.dp),
+        )
+    }
+
+    if (sceneNew || sceneEdit != null) {
+        val target = sceneEdit
+        SceneBuilder(
+            devices = devices, initial = target, arabic = arabic,
+            onSave = { n, ic, ids -> vm.saveSceneFromDevices(n, ic, ids, target?.id); sceneNew = false; sceneEdit = null },
+            onDelete = target?.let { t -> { vm.deleteScene(t.id); sceneEdit = null } },
+            onDismiss = { sceneNew = false; sceneEdit = null },
         )
     }
 

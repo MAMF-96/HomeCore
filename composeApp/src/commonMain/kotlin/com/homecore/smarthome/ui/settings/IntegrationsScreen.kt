@@ -1,0 +1,239 @@
+package com.homecore.smarthome.ui.settings
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Bolt
+import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Hub
+import androidx.compose.material.icons.rounded.Memory
+import androidx.compose.material.icons.rounded.Radar
+import androidx.compose.material.icons.rounded.SettingsInputAntenna
+import androidx.compose.material3.Button
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import com.homecore.smarthome.model.IntegrationConfig
+import com.homecore.smarthome.model.IntegrationHealth
+import com.homecore.smarthome.model.IntegrationKind
+import com.homecore.smarthome.model.IntegrationStatus
+import com.homecore.smarthome.presentation.AppTab
+import com.homecore.smarthome.presentation.SmartHomeViewModel
+import com.homecore.smarthome.ui.components.GlassPanel
+import com.homecore.smarthome.ui.theme.HomeColors
+
+fun IntegrationKind.color(): Color = when (this) {
+    IntegrationKind.MQTT -> HomeColors.Violet
+    IntegrationKind.SHELLY -> HomeColors.Cyan
+    IntegrationKind.TASMOTA -> HomeColors.Amber
+    IntegrationKind.ESPHOME -> HomeColors.Mint
+}
+
+private fun IntegrationKind.icon() = when (this) {
+    IntegrationKind.MQTT -> Icons.Rounded.Hub
+    IntegrationKind.SHELLY -> Icons.Rounded.Bolt
+    IntegrationKind.TASMOTA -> Icons.Rounded.SettingsInputAntenna
+    IntegrationKind.ESPHOME -> Icons.Rounded.Memory
+}
+
+/** Manage the ecosystems the standalone Local Hub talks to: add, pause, remove — with live health. */
+@Composable
+fun IntegrationsScreen(vm: SmartHomeViewModel, arabic: Boolean, onBack: () -> Unit) {
+    val list by vm.localIntegrations.collectAsState()
+    var editing by remember { mutableStateOf<IntegrationConfig?>(null) }
+    var adding by remember { mutableStateOf<IntegrationKind?>(null) }
+
+    Column(
+        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Column(Modifier.widthIn(max = 760.dp).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, null) }
+                Column(Modifier.weight(1f)) {
+                    Text(if (arabic) "التكاملات" else "Integrations", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+                    Text(
+                        if (arabic) "التطبيق هو المحور — يتحدث مع أجهزتك مباشرة، بدون سحابة ولا خادم."
+                        else "The app is the hub — it talks to your devices directly. No cloud, no server.",
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+
+            GlassPanel(Modifier.fillMaxWidth().clip(RoundedCornerShape(24.dp)).clickable { vm.selectTab(AppTab.DEVICES); onBack() }, tint = HomeColors.Cyan) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Rounded.Radar, null, tint = HomeColors.Cyan)
+                    Spacer(Modifier.width(12.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(if (arabic) "ابحث في شبكتي" else "Scan my network", fontWeight = FontWeight.SemiBold)
+                        Text(
+                            if (arabic) "يعثر تلقائياً على Shelly وTasmota وESPHome ووسطاء MQTT" else "Auto-finds Shelly, Tasmota, ESPHome & MQTT brokers",
+                            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            }
+
+            if (list.isEmpty()) {
+                Text(
+                    if (arabic) "لا تكاملات بعد. ابدأ بوسيط MQTT إن كان لديك Zigbee2MQTT، أو أضف جهازاً بعنوانه."
+                    else "No integrations yet. Start with your MQTT broker if you run Zigbee2MQTT, or add a device by its IP.",
+                    style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(vertical = 8.dp),
+                )
+            }
+            list.forEach { st -> IntegrationRow(st, arabic, vm, onEdit = { editing = st.config }) }
+
+            Text(if (arabic) "إضافة" else "ADD", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 8.dp))
+            IntegrationKind.entries.forEach { k ->
+                GlassPanel(Modifier.fillMaxWidth().clip(RoundedCornerShape(24.dp)).clickable { adding = k }, contentPadding = 14.dp) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        KindBadge(k)
+                        Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
+                            Text(if (arabic) k.labelAr else k.label, fontWeight = FontWeight.SemiBold)
+                            Text(k.blurb, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        Icon(Icons.Rounded.Add, null, tint = k.color())
+                    }
+                }
+            }
+        }
+    }
+
+    val dialogKind = adding ?: editing?.kind
+    if (dialogKind != null) {
+        IntegrationDialog(
+            initial = editing ?: IntegrationConfig("", dialogKind, if (arabic) dialogKind.labelAr else dialogKind.label, ""),
+            arabic = arabic,
+            onSave = { vm.addIntegration(it); adding = null; editing = null },
+            onDismiss = { adding = null; editing = null },
+        )
+    }
+}
+
+@Composable
+private fun KindBadge(k: IntegrationKind) {
+    Box(Modifier.size(40.dp).clip(CircleShape).background(k.color().copy(alpha = 0.2f)), contentAlignment = Alignment.Center) {
+        Icon(k.icon(), null, tint = k.color())
+    }
+}
+
+@Composable
+private fun IntegrationRow(st: IntegrationStatus, arabic: Boolean, vm: SmartHomeViewModel, onEdit: () -> Unit) {
+    val (dot, label) = when (val h = st.health) {
+        IntegrationHealth.Online -> HomeColors.Mint to (if (arabic) "متصل · ${st.deviceCount} جهاز" else "Online · ${st.deviceCount} devices")
+        IntegrationHealth.Connecting -> HomeColors.Amber to (if (arabic) "جارٍ الاتصال…" else "Connecting…")
+        is IntegrationHealth.Failed -> HomeColors.Coral to h.message
+        IntegrationHealth.Stopped -> Color.Gray to (if (st.config.enabled) (if (arabic) "متوقف" else "Stopped") else (if (arabic) "موقوف مؤقتاً" else "Paused"))
+    }
+    GlassPanel(Modifier.fillMaxWidth().clip(RoundedCornerShape(24.dp)).clickable(onClick = onEdit), tint = st.config.kind.color(), contentPadding = 14.dp) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            KindBadge(st.config.kind)
+            Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
+                Text(st.config.name, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                Text("${st.config.host}:${st.config.port}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(Modifier.size(8.dp).clip(CircleShape).background(dot))
+                    Spacer(Modifier.width(6.dp))
+                    Text(label, style = MaterialTheme.typography.bodySmall, color = if (st.health is IntegrationHealth.Failed) HomeColors.Coral else MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2)
+                }
+            }
+            Switch(checked = st.config.enabled, onCheckedChange = { vm.setIntegrationEnabled(st.config.id, it) })
+            IconButton(onClick = { vm.removeIntegration(st.config.id) }) { Icon(Icons.Rounded.DeleteOutline, null) }
+        }
+    }
+}
+
+@Composable
+private fun IntegrationDialog(initial: IntegrationConfig, arabic: Boolean, onSave: (IntegrationConfig) -> Unit, onDismiss: () -> Unit) {
+    var name by remember { mutableStateOf(initial.name) }
+    var host by remember { mutableStateOf(initial.host) }
+    var port by remember { mutableStateOf(initial.port.toString()) }
+    var user by remember { mutableStateOf(initial.username) }
+    var pass by remember { mutableStateOf(initial.password) }
+    var dp by remember { mutableStateOf(initial.discoveryPrefix) }
+    var z2m by remember { mutableStateOf(initial.zigbee2mqttPrefix) }
+    val k = initial.kind
+    Dialog(onDismissRequest = onDismiss) {
+        GlassPanel(Modifier.widthIn(max = 480.dp).fillMaxWidth(), strong = true, opaque = true, contentPadding = 20.dp) {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    KindBadge(k); Spacer(Modifier.width(12.dp))
+                    Text(if (arabic) k.labelAr else k.label, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                }
+                Text(
+                    when (k) {
+                        IntegrationKind.MQTT -> if (arabic) "يكتشف تلقائياً أجهزة Zigbee2MQTT وTasmota وأي جهاز يدعم اكتشاف Home Assistant." else "Auto-discovers Zigbee2MQTT, Tasmota and every device that speaks Home Assistant MQTT discovery."
+                        IntegrationKind.SHELLY -> if (arabic) "أدخل عنوان IP لجهاز Shelly." else "Enter the Shelly's IP address. Gen1 and Gen2+ are both supported."
+                        IntegrationKind.TASMOTA -> if (arabic) "أدخل عنوان IP لجهاز Tasmota." else "Enter the Tasmota device's IP address."
+                        IntegrationKind.ESPHOME -> if (arabic) "يتطلب تفعيل web_server في ESPHome." else "Requires `web_server:` in the node's ESPHome YAML."
+                    },
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                OutlinedTextField(name, { name = it }, label = { Text(if (arabic) "الاسم" else "Name") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(host, { host = it.trim() }, label = { Text(if (arabic) "العنوان" else "IP / host") }, singleLine = true,
+                        placeholder = { Text("192.168.1.50") }, modifier = Modifier.weight(2f))
+                    OutlinedTextField(port, { port = it.filter(Char::isDigit) }, label = { Text(if (arabic) "المنفذ" else "Port") }, singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.weight(1f))
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(user, { user = it }, label = { Text(if (arabic) "المستخدم (اختياري)" else "Username (optional)") }, singleLine = true, modifier = Modifier.weight(1f))
+                    OutlinedTextField(pass, { pass = it }, label = { Text(if (arabic) "كلمة المرور" else "Password") }, singleLine = true,
+                        visualTransformation = PasswordVisualTransformation(), modifier = Modifier.weight(1f))
+                }
+                if (k == IntegrationKind.MQTT) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(dp, { dp = it.trim() }, label = { Text("Discovery prefix") }, singleLine = true, modifier = Modifier.weight(1f))
+                    OutlinedTextField(z2m, { z2m = it.trim() }, label = { Text("Zigbee2MQTT topic") }, singleLine = true, modifier = Modifier.weight(1f))
+                }
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                    TextButton(onClick = onDismiss) { Text(if (arabic) "إلغاء" else "Cancel") }
+                    Button(enabled = host.isNotBlank(), onClick = {
+                        onSave(initial.copy(
+                            name = name.ifBlank { k.label }, host = host, port = port.toIntOrNull() ?: k.defaultPort,
+                            username = user, password = pass, discoveryPrefix = dp.ifBlank { "homeassistant" }, zigbee2mqttPrefix = z2m.ifBlank { "zigbee2mqtt" },
+                        ))
+                    }) { Text(if (arabic) "حفظ والاتصال" else "Save & connect") }
+                }
+            }
+        }
+    }
+}

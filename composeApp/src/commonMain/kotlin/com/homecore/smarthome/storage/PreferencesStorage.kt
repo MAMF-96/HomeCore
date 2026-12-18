@@ -31,6 +31,10 @@ interface PreferencesStorage {
     fun setHubConfig(config: HubConfig)
     fun setAssistantLinked(id: String, linked: Boolean)
     fun setWebhookUrl(url: String)
+
+    /** Raw string storage for larger JSON documents (e.g. the Local Hub's state). */
+    fun readBlob(key: String): String? = null
+    fun writeBlob(key: String, value: String) {}
 }
 
 class SettingsPreferencesStorage(
@@ -47,7 +51,7 @@ class SettingsPreferencesStorage(
     private val hub = MutableStateFlow(
         settings.getStringOrNull(KEY_HUB)
             ?.let { runCatching { json.decodeFromString<HubConfig>(it) }.getOrNull() }
-            ?: HubConfig()
+            ?: HubConfig(backend = com.homecore.smarthome.model.BackendType.LOCAL_HUB) // first run: standalone hub
     )
     private val assistants = MutableStateFlow(
         settings.getString(KEY_ASSISTANTS, "").split(',').filter { it.isNotBlank() }.toSet()
@@ -101,6 +105,9 @@ class SettingsPreferencesStorage(
     override fun setWebhookUrl(url: String) {
         settings.putString(KEY_WEBHOOK, url); webhook.value = url
     }
+
+    override fun readBlob(key: String): String? = settings.getStringOrNull(key)
+    override fun writeBlob(key: String, value: String) = settings.putString(key, value)
 
     private companion object {
         const val KEY_DEV_MODE = "dev_mode_unlocked"

@@ -38,4 +38,12 @@ interface SmartHomeRepository {
 
     /** Returns round-trip latency in ms. */
     suspend fun ping(): Result<Long>
+
+    /** True when scenes and device names/rooms can be edited from the app. */
+    val supportsEditing: Boolean get() = false
+    suspend fun updateDevice(id: String, name: String?, room: com.homecore.smarthome.model.RoomId?): Result<Unit> = unsupported()
+    suspend fun saveScene(scene: SmartScene): Result<Unit> = unsupported()
+    suspend fun deleteScene(sceneId: String): Result<Unit> = unsupported()
 }
+
+private fun unsupported(): Result<Unit> = Result.failure(UnsupportedOperationException("Not supported by this backend"))

@@ -19,6 +19,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
@@ -244,6 +245,52 @@ class SmartHomeViewModel(private val c: AppContainer) : ViewModel() {
     }
 
     // ---- settings -------------------------------------------------------------------------
+    // ---------------------------------------------------------------- Local Hub (standalone)
+    val localIntegrations = c.localHubRepository.integrations
+    val supportsEditing: StateFlow<Boolean> = c.repository.active
+        .map { it.supportsEditing }.stateIn(viewModelScope, SharingStarted.Eagerly, c.repository.supportsEditing)
+
+    fun addIntegration(cfg: com.homecore.smarthome.model.IntegrationConfig) = viewModelScope.launch {
+        c.localHubRepository.addIntegration(cfg)
+        haptics.success()
+        _messages.send(UiMessage((if (isArabic) "تم الحفظ: " else "Saved: ") + cfg.name))
+    }
+    fun removeIntegration(id: String) = viewModelScope.launch { c.localHubRepository.removeIntegration(id) }
+    fun setIntegrationEnabled(id: String, on: Boolean) = viewModelScope.launch { c.localHubRepository.setIntegrationEnabled(id, on) }
+
+    /** One tap from the Mock banner: switch to the standalone Local Hub with real devices. */
+    fun goLive() {
+        haptics.success()
+        if (hubConfig.value.backend != com.homecore.smarthome.model.BackendType.LOCAL_HUB && hubConfig.value.apiToken.isBlank())
+            prefs.setHubConfig(hubConfig.value.copy(backend = com.homecore.smarthome.model.BackendType.LOCAL_HUB))
+        prefs.setMockModeEnabled(false)
+    }
+
+    fun updateDevice(id: String, name: String?, room: RoomId?) = viewModelScope.launch {
+        repo.updateDevice(id, name, room)
+            .onSuccess { haptics.success() }
+            .onFailure { _messages.send(UiMessage(it.message ?: "Error", true)) }
+    }
+
+    /** Captures the current state of the chosen devices as a reusable scene. */
+    fun saveSceneFromDevices(name: String, icon: String, deviceIds: Set<String>, existingId: String? = null) = viewModelScope.launch {
+        val cmds = devices.value.filter { it.id in deviceIds && it.isControllable }.map { d ->
+            DeviceCommand(
+                d.id, isOn = d.isOn,
+                brightness = d.brightness?.takeIf { d.isOn }, colorTempKelvin = d.colorTempKelvin?.takeIf { d.isOn },
+                targetTempC = d.targetTempC?.takeIf { d.isOn }, acMode = d.acMode?.takeIf { d.isOn },
+            )
+        }
+        val scene = com.homecore.smarthome.model.SmartScene(existingId ?: "scene_${com.homecore.smarthome.platform.currentTimeMillis()}", name, name, icon, cmds)
+        repo.saveScene(scene)
+            .onSuccess { haptics.success(); _messages.send(UiMessage((if (isArabic) "تم حفظ المشهد: " else "Scene saved: ") + name)) }
+            .onFailure { _messages.send(UiMessage(it.message ?: "Error", true)) }
+    }
+
+    fun deleteScene(id: String) = viewModelScope.launch {
+        repo.deleteScene(id).onFailure { _messages.send(UiMessage(it.message ?: "Error", true)) }
+    }
+
     fun setLanguage(code: String) = prefs.setLanguageCode(code)
     fun setDarkTheme(dark: Boolean) = prefs.setDarkTheme(dark)
     fun setHubConfig(cfg: HubConfig) = prefs.setHubConfig(cfg)
