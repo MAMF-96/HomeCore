@@ -31,7 +31,7 @@ fun SmartDevice.statusLine(s: Strings): String = when (type) {
     DeviceType.SWITCH -> if (isOn) "${powerWatts?.let { formatOne(it) } ?: 0} W" else s.off
     DeviceType.LIGHT -> if (isOn) "${brightness ?: 0}% · ${colorTempKelvin ?: 0}K" else s.off
     DeviceType.AC -> if (isOn) "${targetTempC}° · ${acMode?.name?.lowercase()}" else "${s.off} · ${ambientTempC}°"
-    DeviceType.SENSOR -> "${temperatureC}° · ${humidityPercent}%"
+    DeviceType.SENSOR -> listOfNotNull(temperatureC?.let { "$it°" }, humidityPercent?.let { "$it%" }).joinToString(" · ").ifEmpty { "—" }
 }
 
 fun formatOne(v: Double): String {

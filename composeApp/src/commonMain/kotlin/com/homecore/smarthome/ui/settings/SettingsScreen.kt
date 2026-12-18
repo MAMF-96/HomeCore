@@ -40,6 +40,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
+import com.homecore.smarthome.model.BackendType
 import com.homecore.smarthome.presentation.SmartHomeViewModel
 import com.homecore.smarthome.ui.components.GlassPanel
 import com.homecore.smarthome.ui.strings.LocalStrings
@@ -87,6 +88,7 @@ private fun SettingsMain(vm: SmartHomeViewModel, onOpenVoice: () -> Unit) {
     val dev by vm.isDeveloperMode.collectAsState()
     var tapsLeft by remember { mutableStateOf<Int?>(null) }
 
+    var backend by remember(hub) { mutableStateOf(hub.backend) }
     var host by remember(hub) { mutableStateOf(hub.host) }
     var httpPort by remember(hub) { mutableStateOf(hub.httpPort.toString()) }
     var mqttPort by remember(hub) { mutableStateOf(hub.mqttPort.toString()) }
@@ -102,6 +104,25 @@ private fun SettingsMain(vm: SmartHomeViewModel, onOpenVoice: () -> Unit) {
             Text(s.settings, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
 
             SettingsCard(s.hubConfig) {
+                SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+                    BackendType.entries.forEachIndexed { i, b ->
+                        SegmentedButton(
+                            selected = backend == b,
+                            onClick = {
+                                if (httpPort == backend.defaultPort.toString()) httpPort = b.defaultPort.toString()
+                                backend = b
+                            },
+                            shape = SegmentedButtonDefaults.itemShape(i, BackendType.entries.size),
+                        ) { Text(b.label) }
+                    }
+                }
+                if (backend == BackendType.HOME_ASSISTANT) {
+                    Text(
+                        if (lang == "ar") "اتصال مباشر بـ Home Assistant عبر WebSocket API. أنشئ «رمز وصول طويل الأمد» من ملفك الشخصي ← الأمان، والصقه في حقل رمز API. أوقف وضع المحاكاة من وضع المطور لاستخدامه."
+                        else "Connects straight to Home Assistant's WebSocket API (lights, switches, climate, sensors, areas, scenes, scripts, automations). Create a Long-Lived Access Token in your HA profile → Security and paste it as the API token. Turn Mock Mode off (Developer Mode) to use it.",
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
                 OutlinedTextField(host, { host = it }, label = { Text(s.host) }, singleLine = true, modifier = Modifier.fillMaxWidth())
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(httpPort, { httpPort = it.filter(Char::isDigit) }, label = { Text(s.httpPort) }, singleLine = true,
@@ -109,13 +130,15 @@ private fun SettingsMain(vm: SmartHomeViewModel, onOpenVoice: () -> Unit) {
                     OutlinedTextField(mqttPort, { mqttPort = it.filter(Char::isDigit) }, label = { Text(s.mqttPort) }, singleLine = true,
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.weight(1f))
                 }
-                OutlinedTextField(prefix, { prefix = it }, label = { Text(s.topicPrefix) }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                if (backend == BackendType.HOMECORE_HUB) {
+                    OutlinedTextField(prefix, { prefix = it }, label = { Text(s.topicPrefix) }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                }
                 OutlinedTextField(token, { token = it }, label = { Text(s.apiToken) }, singleLine = true,
                     visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth())
                 SwitchRow(s.useTls, null, tls) { tls = it }
                 Button(onClick = {
                     vm.setHubConfig(hub.copy(
-                        host = host.trim(), httpPort = httpPort.toIntOrNull() ?: hub.httpPort, mqttPort = mqttPort.toIntOrNull() ?: hub.mqttPort,
+                        backend = backend, host = host.trim(), httpPort = httpPort.toIntOrNull() ?: hub.httpPort, mqttPort = mqttPort.toIntOrNull() ?: hub.mqttPort,
                         topicPrefix = prefix.trim(), useTls = tls, apiToken = token.trim(),
                     ))
                 }) { Text(s.save) }

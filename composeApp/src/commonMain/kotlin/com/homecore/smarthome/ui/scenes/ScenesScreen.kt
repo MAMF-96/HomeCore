@@ -18,20 +18,30 @@ import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Bedtime
+import androidx.compose.material.icons.rounded.Code
+import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.automirrored.rounded.DirectionsWalk
 import androidx.compose.material.icons.rounded.Movie
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Thermostat
 import androidx.compose.material.icons.rounded.ToggleOn
 import androidx.compose.material.icons.rounded.WbSunny
+import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -40,7 +50,11 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.homecore.smarthome.model.AutomationRule
 import com.homecore.smarthome.model.SmartDevice
-import com.homecore.smarthome.model.TriggerType
+import com.homecore.smarthome.model.AutomationTrigger
+import com.homecore.smarthome.model.SmartScene
+import com.homecore.smarthome.platform.currentTimeMillis
+import com.homecore.smarthome.ui.automation.AutomationEditor
+import com.homecore.smarthome.ui.automation.AutomationText
 import com.homecore.smarthome.presentation.SmartHomeViewModel
 import com.homecore.smarthome.ui.components.GlassPanel
 import com.homecore.smarthome.ui.strings.LocalStrings
@@ -52,82 +66,130 @@ fun ScenesScreen(vm: SmartHomeViewModel, arabic: Boolean, expanded: Boolean) {
     val scenes by vm.scenes.collectAsState()
     val rules by vm.automations.collectAsState()
     val devices by vm.devices.collectAsState()
+    var editing by remember { mutableStateOf<AutomationRule?>(null) }
+    var creating by remember { mutableStateOf(false) }
+    val txt = AutomationText(devices, scenes, arabic)
 
-    LazyVerticalGrid(
-        columns = GridCells.Adaptive(if (expanded) 220.dp else 156.dp),
-        contentPadding = PaddingValues(16.dp),
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-        modifier = Modifier.fillMaxSize(),
-    ) {
-        item(span = { GridItemSpan(maxLineSpan) }) {
-            Text(s.oneTapScenes, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
-        }
-        items(scenes, key = { it.id }) { scene ->
-            val (icon, color) = when (scene.icon) {
-                "sunny" -> Icons.Rounded.WbSunny to HomeColors.Amber
-                "movie" -> Icons.Rounded.Movie to HomeColors.Violet
-                "away" -> Icons.AutoMirrored.Rounded.DirectionsWalk to HomeColors.Mint
-                else -> Icons.Rounded.Bedtime to HomeColors.Ice
+    Box(Modifier.fillMaxSize()) {
+        LazyVerticalGrid(
+            columns = GridCells.Adaptive(if (expanded) 220.dp else 156.dp),
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 96.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+            modifier = Modifier.fillMaxSize(),
+        ) {
+            item(span = { GridItemSpan(maxLineSpan) }) {
+                Text(s.oneTapScenes, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
             }
-            GlassPanel(
-                Modifier.clip(RoundedCornerShape(24.dp)).clickable { vm.runScene(scene.id) },
-                tint = color,
-            ) {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Box(Modifier.size(44.dp).clip(CircleShape).background(color.copy(alpha = 0.25f)), contentAlignment = Alignment.Center) {
-                        Icon(icon, null, tint = color)
-                    }
-                    Text(scene.displayName(arabic), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                    Text(
-                        "${scene.commands.size} ${if (arabic) "أوامر" else "actions"} · ${s.run}",
-                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
+            items(scenes, key = { it.id }) { scene -> SceneCard(scene, arabic, s.run) { vm.runScene(scene.id) } }
+            item(span = { GridItemSpan(maxLineSpan) }) {
+                Text(s.automations, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 12.dp))
+            }
+            items(rules, key = { it.id }, span = { GridItemSpan(maxLineSpan) }) { rule ->
+                RuleCard(
+                    rule, txt, arabic,
+                    onToggle = { vm.setAutomation(rule.id, it) },
+                    onRun = { vm.triggerAutomation(rule.id) },
+                    onEdit = { editing = rule },
+                    onDelete = { vm.deleteAutomation(rule.id) },
+                )
             }
         }
-        item(span = { GridItemSpan(maxLineSpan) }) {
-            Text(s.automations, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 12.dp))
-        }
-        items(rules, key = { it.id }, span = { GridItemSpan(maxLineSpan) }) { rule ->
-            RuleRow(rule, devices, arabic, onToggle = { vm.setAutomation(rule.id, it) })
+        ExtendedFloatingActionButton(
+            onClick = { creating = true },
+            icon = { Icon(Icons.Rounded.Add, null) },
+            text = { Text(if (arabic) "أتمتة" else "Automation") },
+            modifier = Modifier.align(Alignment.BottomEnd).padding(20.dp),
+        )
+    }
+
+    if (creating || editing != null) {
+        AutomationEditor(
+            initial = editing, devices = devices, scenes = scenes, arabic = arabic,
+            onSave = { vm.saveAutomation(it); editing = null; creating = false },
+            onDismiss = { editing = null; creating = false },
+        )
+    }
+}
+
+@Composable
+private fun SceneCard(scene: SmartScene, arabic: Boolean, runLabel: String, onRun: () -> Unit) {
+    val (icon, color) = when (scene.icon) {
+        "sunny" -> Icons.Rounded.WbSunny to HomeColors.Amber
+        "movie" -> Icons.Rounded.Movie to HomeColors.Violet
+        "away" -> Icons.AutoMirrored.Rounded.DirectionsWalk to HomeColors.Mint
+        "script" -> Icons.Rounded.Code to HomeColors.Coral
+        else -> Icons.Rounded.Bedtime to HomeColors.Ice
+    }
+    GlassPanel(Modifier.clip(RoundedCornerShape(24.dp)).clickable(onClick = onRun), tint = color) {
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Box(Modifier.size(44.dp).clip(CircleShape).background(color.copy(alpha = 0.25f)), contentAlignment = Alignment.Center) {
+                Icon(icon, null, tint = color)
+            }
+            Text(scene.displayName(arabic), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+            Text(
+                (if (scene.commands.isNotEmpty()) "${scene.commands.size} ${if (arabic) "أوامر" else "actions"} · " else "") + runLabel,
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
         }
     }
 }
 
 @Composable
-private fun RuleRow(rule: AutomationRule, devices: List<SmartDevice>, arabic: Boolean, onToggle: (Boolean) -> Unit) {
+private fun RuleCard(
+    rule: AutomationRule, txt: AutomationText, arabic: Boolean,
+    onToggle: (Boolean) -> Unit, onRun: () -> Unit, onEdit: () -> Unit, onDelete: () -> Unit,
+) {
     val s = LocalStrings.current
-    fun name(id: String?) = devices.firstOrNull { it.id == id }?.displayName(arabic) ?: id.orEmpty()
-    val trigger = when (rule.triggerType) {
-        TriggerType.TIME -> if (arabic) "الساعة ${rule.triggerValue}" else "Time is ${rule.triggerValue}"
-        TriggerType.SENSOR_ABOVE -> if (arabic) "${name(rule.triggerDeviceId)} > ${rule.triggerValue}°" else "${name(rule.triggerDeviceId)} > ${rule.triggerValue}°C"
-        TriggerType.SENSOR_BELOW -> if (arabic) "${name(rule.triggerDeviceId)} < ${rule.triggerValue}°" else "${name(rule.triggerDeviceId)} < ${rule.triggerValue}°C"
-        TriggerType.DEVICE_ON -> if (arabic) "${name(rule.triggerDeviceId)} يعمل ${rule.triggerValue}" else "${name(rule.triggerDeviceId)} on for ${rule.triggerValue}"
-    }
-    val a = rule.action
-    val action = buildString {
-        append(name(a.deviceId)); append(" → ")
-        append(listOfNotNull(
-            a.isOn?.let { if (it) s.on else s.off },
-            a.brightness?.let { "$it%" },
-            a.targetTempC?.let { "$it°" },
-            a.acMode?.name?.lowercase(),
-        ).joinToString(" · "))
-    }
     GlassPanel(Modifier.fillMaxWidth()) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Icon(
-                when (rule.triggerType) { TriggerType.TIME -> Icons.Rounded.Schedule; TriggerType.DEVICE_ON -> Icons.Rounded.ToggleOn; else -> Icons.Rounded.Thermostat },
-                null, tint = MaterialTheme.colorScheme.secondary,
-            )
-            Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
-                Text(rule.name, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-                Row { Tag(s.ifLabel, HomeColors.Violet); Text(" $trigger", style = MaterialTheme.typography.bodySmall) }
-                Row { Tag(s.thenLabel, HomeColors.Cyan); Text(" $action", style = MaterialTheme.typography.bodySmall) }
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(
+                    when (rule.triggers.firstOrNull()) {
+                        is AutomationTrigger.Time -> Icons.Rounded.Schedule
+                        is AutomationTrigger.State -> Icons.Rounded.ToggleOn
+                        else -> Icons.Rounded.Thermostat
+                    },
+                    null, tint = MaterialTheme.colorScheme.secondary,
+                )
+                Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
+                    Text(rule.name, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                    Text(
+                        rule.lastTriggeredMillis?.let { (if (arabic) "آخر تشغيل: " else "Last triggered: ") + ago(it, arabic) }
+                            ?: if (arabic) "لم تُشغَّل بعد" else "Never triggered",
+                        style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Switch(checked = rule.enabled, onCheckedChange = onToggle)
             }
-            Switch(checked = rule.enabled, onCheckedChange = onToggle)
+            rule.triggers.forEach { Line(s.ifLabel.takeIf { arabic } ?: "WHEN", HomeColors.Violet, txt.trigger(it)) }
+            rule.conditions.forEach { Line(if (arabic) "و" else "AND IF", HomeColors.Amber, txt.condition(it)) }
+            rule.actions.forEach { Line(s.thenLabel, HomeColors.Cyan, txt.action(it)) }
+            rule.readOnlyReason?.let { Text(it, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+            Row(horizontalArrangement = Arrangement.End, modifier = Modifier.fillMaxWidth()) {
+                IconButton(onClick = onRun) { Icon(Icons.Rounded.PlayArrow, s.run) }
+                if (rule.readOnlyReason == null) IconButton(onClick = onEdit) { Icon(Icons.Rounded.Edit, null) }
+                IconButton(onClick = onDelete) { Icon(Icons.Rounded.Delete, null, tint = MaterialTheme.colorScheme.error) }
+            }
         }
+    }
+}
+
+@Composable
+private fun Line(tag: String, color: Color, text: String) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Tag(tag, color)
+        Text(" $text", style = MaterialTheme.typography.bodySmall)
+    }
+}
+
+private fun ago(millis: Long, arabic: Boolean): String {
+    val sec = ((currentTimeMillis() - millis) / 1000).coerceAtLeast(0)
+    return when {
+        sec < 60 -> if (arabic) "منذ $sec ث" else "${sec}s ago"
+        sec < 3600 -> if (arabic) "منذ ${sec / 60} د" else "${sec / 60} min ago"
+        sec < 86400 -> if (arabic) "منذ ${sec / 3600} س" else "${sec / 3600} h ago"
+        else -> if (arabic) "منذ ${sec / 86400} يوم" else "${sec / 86400} d ago"
     }
 }
 

@@ -67,7 +67,7 @@ fun CommandPalette(vm: SmartHomeViewModel, arabic: Boolean) {
     val listening = voice is VoiceInputState.Listening || voice is VoiceInputState.Partial
 
     Dialog(onDismissRequest = { vm.closePalette() }) {
-        GlassPanel(Modifier.widthIn(max = 560.dp).fillMaxWidth(), strong = true, contentPadding = 20.dp) {
+        GlassPanel(Modifier.widthIn(max = 560.dp).fillMaxWidth(), strong = true, opaque = true, contentPadding = 20.dp) {
             Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
                 Text(s.commandTitle, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
                 Row(verticalAlignment = Alignment.CenterVertically) {

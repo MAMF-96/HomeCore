@@ -50,6 +50,13 @@ import com.homecore.smarthome.presentation.SmartHomeViewModel
 import com.homecore.smarthome.ui.components.DeviceCard
 import com.homecore.smarthome.ui.components.GlassPanel
 import com.homecore.smarthome.ui.components.formatOne
+import com.homecore.smarthome.ui.components.EnergyBreakdown
+import com.homecore.smarthome.ui.components.formatKwh
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import com.homecore.smarthome.ui.strings.LocalStrings
 import com.homecore.smarthome.ui.theme.HomeColors
 
@@ -109,7 +116,7 @@ fun HomeScreen(vm: SmartHomeViewModel, arabic: Boolean, expanded: Boolean, voice
             }
             item(span = { GridItemSpan(maxLineSpan) }) {
                 Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    RoomId.entries.forEach { r ->
+                    RoomId.entries.filter { r -> r != RoomId.OTHER || all.any { it.room == RoomId.OTHER } }.forEach { r ->
                         FilterChip(
                             selected = room == r,
                             onClick = { vm.selectRoom(r) },
@@ -118,6 +125,20 @@ fun HomeScreen(vm: SmartHomeViewModel, arabic: Boolean, expanded: Boolean, voice
                                 selectedContainerColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.2f),
                                 selectedLabelColor = MaterialTheme.colorScheme.primary,
                             ),
+                        )
+                    }
+                }
+            }
+            item(span = { GridItemSpan(maxLineSpan) }) {
+                val energy by vm.energyKwh.collectAsState()
+                var open by remember { mutableStateOf(false) }
+                GlassPanel(Modifier.fillMaxWidth().clip(RoundedCornerShape(24.dp)).clickable { open = !open }) {
+                    Column {
+                        Text(if (arabic) "⚡ الطاقة" else "⚡ Energy", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                        if (open) EnergyBreakdown(energy, all.associate { it.id to it.displayName(arabic) }, vm.energySince, arabic)
+                        else Text(
+                            formatKwh(energy.values.sum()) + if (arabic) " · اضغط للتفاصيل" else " used · tap for breakdown",
+                            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
                 }

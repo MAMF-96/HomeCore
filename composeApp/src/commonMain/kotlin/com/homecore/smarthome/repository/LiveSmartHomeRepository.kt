@@ -21,6 +21,7 @@ import io.ktor.client.plugins.contentnegotiation.ContentNegotiation
 import io.ktor.client.plugins.defaultRequest
 import io.ktor.client.plugins.websocket.WebSockets
 import io.ktor.client.plugins.websocket.webSocket
+import io.ktor.client.request.delete
 import io.ktor.client.request.get
 import io.ktor.client.request.header
 import io.ktor.client.request.patch
@@ -60,6 +61,8 @@ import kotlinx.serialization.json.jsonPrimitive
  *   POST  /api/v1/devices/{id}/command     body: DeviceCommand
  *   POST  /api/v1/scenes/{id}/run
  *   PATCH /api/v1/automations/{id}          body: {"enabled": bool}
+ *   POST  /api/v1/automations               body: AutomationRule (upsert)
+ *   DELETE /api/v1/automations/{id}  ·  POST /api/v1/automations/{id}/trigger
  *   POST  /api/v1/discovery/scan            → List<DiscoveredDevice>
  *   POST  /api/v1/devices/pair              body: PairRequest → SmartDevice
  *   WS    /ws                               pushes {"type":"device_state","device":{...}}
@@ -142,6 +145,22 @@ class LiveSmartHomeRepository(
             contentType(ContentType.Application.Json); setBody("""{"enabled":$enabled}""")
         }.ensureSuccess()
         _automations.update { list -> list.map { if (it.id == ruleId) it.copy(enabled = enabled) else it } }
+    }
+
+    override suspend fun saveAutomation(rule: AutomationRule): Result<Unit> = call("save automation") {
+        client.post(url("/api/v1/automations")) {
+            contentType(ContentType.Application.Json); setBody(json.encodeToString(AutomationRule.serializer(), rule))
+        }.ensureSuccess()
+        _automations.update { list -> if (list.any { it.id == rule.id }) list.map { if (it.id == rule.id) rule else it } else list + rule }
+    }
+
+    override suspend fun deleteAutomation(ruleId: String): Result<Unit> = call("delete automation") {
+        client.delete(url("/api/v1/automations/$ruleId")).ensureSuccess()
+        _automations.update { it.filterNot { r -> r.id == ruleId } }
+    }
+
+    override suspend fun triggerAutomation(ruleId: String): Result<Unit> = call("trigger automation") {
+        client.post(url("/api/v1/automations/$ruleId/trigger")).ensureSuccess()
     }
 
     override fun discover(): Flow<DiscoveredDevice> = flow {

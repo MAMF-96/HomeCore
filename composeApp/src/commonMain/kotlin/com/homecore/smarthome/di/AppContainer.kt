@@ -3,7 +3,10 @@ package com.homecore.smarthome.di
 import com.homecore.smarthome.debug.DebugLogger
 import com.homecore.smarthome.platform.PlatformServices
 import com.homecore.smarthome.platform.httpEngineFactory
+import com.homecore.smarthome.history.HistoryRecorder
+import com.homecore.smarthome.model.BackendType
 import com.homecore.smarthome.repository.DynamicSmartHomeRepository
+import com.homecore.smarthome.repository.HomeAssistantRepository
 import com.homecore.smarthome.repository.LiveSmartHomeRepository
 import com.homecore.smarthome.repository.MockSmartHomeRepository
 import com.homecore.smarthome.storage.PreferencesStorage
@@ -14,6 +17,7 @@ import com.homecore.smarthome.voice.VoiceCommandHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableSharedFlow
 
 /** Manual DI graph. One instance per process (see platform entry points). */
 class AppContainer(
@@ -25,21 +29,33 @@ class AppContainer(
 
     val httpClient = LiveSmartHomeRepository.createClient(httpEngineFactory()) { preferences.hubConfig.value }
 
+    /** Automation `notify` actions + other user-facing alerts (shown as snackbars). */
+    val notifications = MutableSharedFlow<String>(extraBufferCapacity = 16)
+
     val mockRepository = MockSmartHomeRepository(
         scope = appScope,
         logger = logger,
         latencyMs = { preferences.mockLatencyMs.value },
         failRandomly = { preferences.simulateErrors.value },
+        notify = { notifications.tryEmit(it) },
     )
-    val liveRepository = LiveSmartHomeRepository(appScope, logger, { preferences.hubConfig.value }, httpClient)
+    val hubRepository = LiveSmartHomeRepository(appScope, logger, { preferences.hubConfig.value }, httpClient)
+    val homeAssistantRepository = HomeAssistantRepository(appScope, logger, { preferences.hubConfig.value }, httpClient)
 
     val repository = DynamicSmartHomeRepository(
         scope = appScope,
         mock = mockRepository,
-        live = liveRepository,
+        liveBackends = mapOf(
+            BackendType.HOMECORE_HUB to hubRepository,
+            BackendType.HOME_ASSISTANT to homeAssistantRepository,
+        ),
         useMock = preferences.isMockModeEnabled,
+        hubConfig = preferences.hubConfig,
         logger = logger,
     )
+
+    /** Local recorder for Logbook, History graphs and the Energy dashboard (works for every backend). */
+    val history = HistoryRecorder(appScope, repository.devices)
 
     val voiceCommandHandler = VoiceCommandHandler()
     val voiceAssistantAdapter = VoiceAssistantAdapter()

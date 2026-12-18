@@ -27,6 +27,10 @@ interface SmartHomeRepository {
     suspend fun sendCommand(command: DeviceCommand): Result<SmartDevice>
     suspend fun runScene(sceneId: String): Result<Unit>
     suspend fun setAutomationEnabled(ruleId: String, enabled: Boolean): Result<Unit>
+    suspend fun saveAutomation(rule: AutomationRule): Result<Unit>
+    suspend fun deleteAutomation(ruleId: String): Result<Unit>
+    /** Runs the actions now, skipping triggers and conditions. */
+    suspend fun triggerAutomation(ruleId: String): Result<Unit>
 
     /** Emits devices as they are found; completes when the scan finishes. */
     fun discover(): Flow<DiscoveredDevice>

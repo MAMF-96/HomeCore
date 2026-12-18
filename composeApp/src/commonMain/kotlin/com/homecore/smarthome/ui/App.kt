@@ -31,6 +31,7 @@ import androidx.compose.material.icons.rounded.Science
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
@@ -98,6 +99,7 @@ fun App(container: AppContainer) {
             LocalStrings provides if (arabic) ArStrings else EnStrings,
             LocalLayoutDirection provides if (arabic) LayoutDirection.Rtl else LayoutDirection.Ltr,
             LocalGlass provides glassStyle(dark),
+            LocalContentColor provides MaterialTheme.colorScheme.onBackground,
         ) {
             AmbientBackground {
                 BoxWithConstraints(
@@ -139,6 +141,7 @@ private fun CompactShell(vm: SmartHomeViewModel, arabic: Boolean) {
 
     Scaffold(
         containerColor = Color.Transparent,
+        contentColor = MaterialTheme.colorScheme.onBackground,
         snackbarHost = { SnackbarHost(snackbar) },
         topBar = { Column(Modifier.windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top))) { MockBanner(vm) } },
         bottomBar = {
@@ -177,7 +180,7 @@ private fun ExpandedShell(vm: SmartHomeViewModel, arabic: Boolean) {
     val snackbar = remember { SnackbarHostState() }
     Messages(vm, snackbar)
 
-    Scaffold(containerColor = Color.Transparent, snackbarHost = { SnackbarHost(snackbar) }) { padding ->
+    Scaffold(containerColor = Color.Transparent, contentColor = MaterialTheme.colorScheme.onBackground, snackbarHost = { SnackbarHost(snackbar) }) { padding ->
         Row(Modifier.padding(padding).fillMaxSize()) {
             NavigationRail(
                 containerColor = Color.Transparent,

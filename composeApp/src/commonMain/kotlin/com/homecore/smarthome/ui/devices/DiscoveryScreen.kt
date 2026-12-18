@@ -48,6 +48,7 @@ import com.homecore.smarthome.model.Protocol
 import com.homecore.smarthome.model.RoomId
 import com.homecore.smarthome.presentation.SmartHomeViewModel
 import com.homecore.smarthome.ui.components.GlassPanel
+import com.homecore.smarthome.ui.components.LogbookList
 import com.homecore.smarthome.ui.components.icon
 import com.homecore.smarthome.ui.strings.LocalStrings
 
@@ -56,6 +57,7 @@ fun DiscoveryScreen(vm: SmartHomeViewModel, arabic: Boolean) {
     val s = LocalStrings.current
     val state by vm.discovery.collectAsState()
     val devices by vm.devices.collectAsState()
+    val logbook by vm.logbook.collectAsState()
     var protocols by remember { mutableStateOf(setOf(Protocol.WIFI, Protocol.MQTT, Protocol.LAN, Protocol.MATTER)) }
 
     LazyColumn(
@@ -111,6 +113,14 @@ fun DiscoveryScreen(vm: SmartHomeViewModel, arabic: Boolean) {
                             }
                         }
                     }
+                }
+            }
+        }
+        item(key = "logbook") {
+            GlassPanel(Modifier.fillMaxWidth().widthIn(max = 720.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(if (arabic) "سجل الأحداث" else "Logbook", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                    LogbookList(logbook, arabic, max = 60)
                 }
             }
         }

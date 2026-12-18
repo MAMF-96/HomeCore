@@ -8,7 +8,10 @@ import com.homecore.smarthome.model.Protocol
 import com.homecore.smarthome.model.RoomId
 import com.homecore.smarthome.model.SmartDevice
 import com.homecore.smarthome.model.SmartScene
-import com.homecore.smarthome.model.TriggerType
+import com.homecore.smarthome.model.AutomationAction
+import com.homecore.smarthome.model.AutomationCondition
+import com.homecore.smarthome.model.AutomationTrigger
+import com.homecore.smarthome.model.Metric
 
 object SeedData {
     val devices = listOf(
@@ -66,11 +69,31 @@ object SeedData {
     )
 
     val automations = listOf(
-        AutomationRule("auto_hot", "Cool down when hot", TriggerType.SENSOR_ABOVE, "sensor_living", "28",
-            DeviceCommand("ac_living", isOn = true, targetTempC = 23, acMode = com.homecore.smarthome.model.AcMode.COOL)),
-        AutomationRule("auto_sunset", "Lights at sunset", TriggerType.TIME, null, "18:30",
-            DeviceCommand("light_living", isOn = true, brightness = 60)),
-        AutomationRule("auto_kettle", "Kettle safety off", TriggerType.DEVICE_ON, "plug_kettle", "10 min",
-            DeviceCommand("plug_kettle", isOn = false), enabled = false),
+        AutomationRule(
+            "auto_hot", "Cool down when hot",
+            triggers = listOf(AutomationTrigger.NumericState("sensor_living", Metric.TEMPERATURE, above = 28.0)),
+            conditions = listOf(AutomationCondition.State("ac_living", on = false)),
+            actions = listOf(
+                AutomationAction.Device(DeviceCommand("ac_living", isOn = true, targetTempC = 23, acMode = AcMode.COOL)),
+                AutomationAction.Notify("Living room above 28°C — AC started"),
+            ),
+        ),
+        AutomationRule(
+            "auto_sunset", "Evening lights",
+            triggers = listOf(AutomationTrigger.Time("18:30")),
+            actions = listOf(AutomationAction.Device(DeviceCommand("light_living", isOn = true, brightness = 60))),
+        ),
+        AutomationRule(
+            "auto_kettle", "Kettle safety off",
+            triggers = listOf(AutomationTrigger.State("plug_kettle", on = true)),
+            actions = listOf(AutomationAction.Delay(600), AutomationAction.Device(DeviceCommand("plug_kettle", isOn = false))),
+            enabled = false,
+        ),
+        AutomationRule(
+            "auto_dry", "Humidity alert",
+            triggers = listOf(AutomationTrigger.NumericState("sensor_bedroom", Metric.HUMIDITY, below = 35.0)),
+            conditions = listOf(AutomationCondition.TimeWindow("07:00", "23:00")),
+            actions = listOf(AutomationAction.Notify("Bedroom air is dry")),
+        ),
     )
 }

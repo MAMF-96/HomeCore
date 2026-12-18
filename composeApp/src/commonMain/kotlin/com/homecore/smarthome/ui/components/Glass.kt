@@ -27,10 +27,13 @@ fun GlassPanel(
     strong: Boolean = false,
     tint: Color? = null,
     contentPadding: Dp = 16.dp,
+    /** Dialogs float over busy content: use a near-opaque frosted surface for legibility. */
+    opaque: Boolean = false,
     content: @Composable BoxScope.() -> Unit,
 ) {
     val glass = LocalGlass.current
-    val fill = if (strong) glass.fillStrong else glass.fill
+    val fill = if (opaque) androidx.compose.material3.MaterialTheme.colorScheme.surface.copy(alpha = 0.97f)
+        else if (strong) glass.fillStrong else glass.fill
     Box(
         modifier
             .clip(shape)

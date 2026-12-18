@@ -41,6 +41,7 @@ import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateListOf
@@ -70,6 +71,8 @@ import com.homecore.smarthome.model.DeviceType
 import com.homecore.smarthome.model.SmartDevice
 import com.homecore.smarthome.presentation.SmartHomeViewModel
 import com.homecore.smarthome.ui.components.GlassPanel
+import com.homecore.smarthome.ui.components.HistoryChart
+import com.homecore.smarthome.ui.components.LogbookList
 import com.homecore.smarthome.ui.components.accent
 import com.homecore.smarthome.ui.components.formatOne
 import com.homecore.smarthome.ui.components.icon
@@ -108,7 +111,7 @@ fun DeviceControlPanel(
                 Icon(device.type.icon(), null, tint = accent)
             }
             Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
-                Text(device.displayName(arabic), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                Text(device.displayName(arabic), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, maxLines = 2)
                 Text(
                     "${if (arabic) device.room.labelAr else device.room.labelEn} · ${device.protocol.name} · ${device.ipAddress}",
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -134,6 +137,7 @@ fun DeviceControlPanel(
             DeviceType.SWITCH -> SwitchControls(device)
             DeviceType.SENSOR -> SensorControls(device)
         }
+        DeviceHistory(device, vm, arabic)
         Spacer(Modifier.height(12.dp))
     }
 }
@@ -175,21 +179,23 @@ private fun LightControls(d: SmartDevice, vm: SmartHomeViewModel) {
         )
     }
     Section(s.colorTemperature, "${kelvin.roundToInt()}K") {
-        Box(Modifier.fillMaxWidth().height(10.dp).clip(CircleShape).background(Brush.horizontalGradient(listOf(kelvinColor(2700), kelvinColor(6500)))))
+        GradientSlider(Brush.horizontalGradient(listOf(kelvinColor(2700), kelvinColor(6500)))) {
         Slider(
             value = kelvin, onValueChange = { dragging = true; kelvin = it }, valueRange = 2700f..6500f,
             onValueChangeFinished = { dragging = false; vm.setColorTemp(d, (kelvin / 100).roundToInt() * 100) },
             colors = SliderDefaults.colors(thumbColor = kelvinColor(kelvin.toInt()), activeTrackColor = Color.Transparent, inactiveTrackColor = Color.Transparent),
         )
+        }
     }
     Section(s.color, d.rgbHex) {
         val hues = remember { (0..6).map { Color.hsv(it * 60f % 360f, 1f, 1f) } }
-        Box(Modifier.fillMaxWidth().height(10.dp).clip(CircleShape).background(Brush.horizontalGradient(hues)))
+        GradientSlider(Brush.horizontalGradient(hues)) {
         Slider(
             value = hue, onValueChange = { hue = it }, valueRange = 0f..359f,
             onValueChangeFinished = { vm.setRgb(d, Color.hsv(hue, 0.85f, 1f).toHex()) },
             colors = SliderDefaults.colors(thumbColor = Color.hsv(hue, 0.85f, 1f), activeTrackColor = Color.Transparent, inactiveTrackColor = Color.Transparent),
         )
+        }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Presets.forEach { hex ->
                 val c = parseHex(hex) ?: Color.White
@@ -201,6 +207,15 @@ private fun LightControls(d: SmartDevice, vm: SmartHomeViewModel) {
                 )
             }
         }
+    }
+}
+
+/** Draws a gradient track and overlays a transparent-track Slider on it. */
+@Composable
+private fun GradientSlider(brush: Brush, slider: @Composable () -> Unit) {
+    Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+        Box(Modifier.fillMaxWidth().padding(horizontal = 10.dp).height(10.dp).clip(CircleShape).background(brush))
+        slider()
     }
 }
 
@@ -358,5 +373,20 @@ private fun Gauge(label: String, value: String, fraction: Float, color: Color, m
             Spacer(Modifier.height(8.dp))
             Text(label, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
+    }
+}
+
+// ------------------------------------------ HISTORY / LOGBOOK ------------------------------
+
+@Composable
+private fun DeviceHistory(d: SmartDevice, vm: SmartHomeViewModel, arabic: Boolean) {
+    val history by vm.history.collectAsState()
+    val logbook by vm.logbook.collectAsState()
+    val unit = when (d.type) { DeviceType.SWITCH -> " W"; DeviceType.LIGHT -> "%"; else -> "°" }
+    Section(if (arabic) "السجل التاريخي" else "History") {
+        HistoryChart(history[d.id].orEmpty(), d.accent(), unit)
+    }
+    Section(if (arabic) "سجل الأحداث" else "Logbook") {
+        LogbookList(logbook.filter { it.deviceId == d.id }, arabic, max = 12)
     }
 }

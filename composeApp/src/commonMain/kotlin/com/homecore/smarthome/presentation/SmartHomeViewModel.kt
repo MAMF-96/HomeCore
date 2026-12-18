@@ -57,6 +57,10 @@ class SmartHomeViewModel(private val c: AppContainer) : ViewModel() {
     val connection = repo.connectionState
     val logs = c.logger.entries
     val assistants = c.assistantIntegrations.status
+    val logbook = c.history.logbook
+    val history = c.history.history
+    val energyKwh = c.history.energyKwh
+    val energySince = c.history.startedAt
 
     val isMockMode = prefs.isMockModeEnabled
     val isDeveloperMode = prefs.isDeveloperModeUnlocked
@@ -104,6 +108,7 @@ class SmartHomeViewModel(private val c: AppContainer) : ViewModel() {
     private var scanJob: Job? = null
 
     init {
+        viewModelScope.launch { c.notifications.collect { _messages.send(UiMessage("🔔 $it")) } }
         viewModelScope.launch {
             DeepLinkRouter.intents.collect { intent ->
                 DeepLinkRouter.consumed()
@@ -156,6 +161,21 @@ class SmartHomeViewModel(private val c: AppContainer) : ViewModel() {
 
     fun setAutomation(id: String, enabled: Boolean) = viewModelScope.launch {
         repo.setAutomationEnabled(id, enabled).onFailure { _messages.send(UiMessage(it.message ?: "Error", true)) }
+    }
+
+    fun saveAutomation(rule: com.homecore.smarthome.model.AutomationRule) = viewModelScope.launch {
+        repo.saveAutomation(rule)
+            .onSuccess { haptics.success(); _messages.send(UiMessage((if (isArabic) "تم الحفظ: " else "Saved: ") + rule.name)) }
+            .onFailure { haptics.error(); _messages.send(UiMessage(it.message ?: "Save failed", true)) }
+    }
+
+    fun deleteAutomation(id: String) = viewModelScope.launch {
+        repo.deleteAutomation(id).onFailure { _messages.send(UiMessage(it.message ?: "Delete failed", true)) }
+    }
+
+    fun triggerAutomation(id: String) = viewModelScope.launch {
+        haptics.tick()
+        repo.triggerAutomation(id).onFailure { _messages.send(UiMessage(it.message ?: "Run failed", true)) }
     }
 
     fun refresh() = viewModelScope.launch {

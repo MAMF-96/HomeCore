@@ -14,7 +14,6 @@ import com.homecore.smarthome.model.RepositorySource
 import com.homecore.smarthome.model.RoomId
 import com.homecore.smarthome.model.SmartDevice
 import com.homecore.smarthome.model.SmartScene
-import com.homecore.smarthome.model.TriggerType
 import com.homecore.smarthome.model.apply
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -40,11 +39,13 @@ class MockSmartHomeRepository(
     private val logger: DebugLogger,
     private val latencyMs: () -> Long,
     private val failRandomly: () -> Boolean,
+    notify: (String) -> Unit = {},
     private val random: Random = Random.Default,
 ) : SmartHomeRepository {
 
     override val source = RepositorySource.MOCK
     private val json = Json { encodeDefaults = false }
+    private val prettyJson = Json { prettyPrint = true; encodeDefaults = false }
 
     private val _devices = MutableStateFlow(SeedData.devices)
     override val devices: StateFlow<List<SmartDevice>> = _devices.asStateFlow()
@@ -60,17 +61,30 @@ class MockSmartHomeRepository(
 
     private var simulationJob: Job? = null
 
+    private val engine = com.homecore.smarthome.automation.AutomationEngine(
+        scope = scope,
+        logger = logger,
+        devices = devices,
+        rules = { _automations.value },
+        send = { sendCommand(it) },
+        runScene = { runScene(it) },
+        onTriggered = { id, t -> _automations.update { l -> l.map { if (it.id == id) it.copy(lastTriggeredMillis = t) else it } } },
+        notify = { msg -> logger.log(LogChannel.SYSTEM, LogDirection.INFO, "🔔 $msg", source = RepositorySource.MOCK); notify(msg) },
+    )
+
     override suspend fun connect() {
         _connection.value = ConnectionState.Connecting
         simulateNetwork()
         _connection.value = ConnectionState.Connected(source)
         logger.log(LogChannel.SYSTEM, LogDirection.INFO, "Mock hub online (${_devices.value.size} devices)", source = source)
         startSimulation()
+        engine.start()
     }
 
     override suspend fun disconnect() {
         simulationJob?.cancel()
         simulationJob = null
+        engine.stop()
         _connection.value = ConnectionState.Disconnected
     }
 
@@ -112,6 +126,23 @@ class MockSmartHomeRepository(
     override suspend fun setAutomationEnabled(ruleId: String, enabled: Boolean): Result<Unit> = runCatching {
         simulateNetwork()
         _automations.update { list -> list.map { if (it.id == ruleId) it.copy(enabled = enabled) else it } }
+    }
+
+    override suspend fun saveAutomation(rule: AutomationRule): Result<Unit> = runCatching {
+        simulateNetwork(); maybeFail("save automation")
+        _automations.update { list -> if (list.any { it.id == rule.id }) list.map { if (it.id == rule.id) rule else it } else list + rule }
+        logger.log(LogChannel.HTTP, LogDirection.OUT, "Saved automation '${rule.name}'",
+            prettyJson.encodeToString(AutomationRule.serializer(), rule), source)
+    }
+
+    override suspend fun deleteAutomation(ruleId: String): Result<Unit> = runCatching {
+        simulateNetwork()
+        _automations.update { list -> list.filterNot { it.id == ruleId } }
+    }
+
+    override suspend fun triggerAutomation(ruleId: String): Result<Unit> = runCatching {
+        simulateNetwork(); maybeFail("trigger $ruleId")
+        engine.runNow(ruleId)
     }
 
     override fun discover(): Flow<DiscoveredDevice> = flow {
@@ -178,7 +209,6 @@ class MockSmartHomeRepository(
             while (isActive) {
                 delay(3_000)
                 _devices.update { list -> list.map { it.tick() } }
-                checkAutomations()
             }
         }
     }
@@ -209,25 +239,6 @@ class MockSmartHomeRepository(
         }
         val w = if (jitter) nominal * random.nextDouble(0.93, 1.07) else nominal
         return copy(powerWatts = w.round1())
-    }
-
-    private suspend fun checkAutomations() {
-        val devices = _devices.value
-        for (rule in _automations.value.filter { it.enabled }) {
-            val trigger = devices.firstOrNull { it.id == rule.triggerDeviceId } ?: continue
-            val threshold = rule.triggerValue.toDoubleOrNull() ?: continue
-            val value = trigger.temperatureC ?: continue
-            val fire = when (rule.triggerType) {
-                TriggerType.SENSOR_ABOVE -> value > threshold
-                TriggerType.SENSOR_BELOW -> value < threshold
-                else -> false
-            }
-            val target = devices.firstOrNull { it.id == rule.action.deviceId } ?: continue
-            if (fire && target.apply(rule.action) != target) {
-                logger.log(LogChannel.SYSTEM, LogDirection.INFO, "Automation '${rule.name}' fired", source = source)
-                _devices.update { list -> list.map { if (it.id == target.id) it.apply(rule.action) else it } }
-            }
-        }
     }
 }
 

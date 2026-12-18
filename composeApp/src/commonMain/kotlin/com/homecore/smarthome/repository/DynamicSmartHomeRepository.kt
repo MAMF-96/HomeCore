@@ -4,9 +4,11 @@ import com.homecore.smarthome.debug.DebugLogger
 import com.homecore.smarthome.debug.LogChannel
 import com.homecore.smarthome.debug.LogDirection
 import com.homecore.smarthome.model.AutomationRule
+import com.homecore.smarthome.model.BackendType
 import com.homecore.smarthome.model.ConnectionState
 import com.homecore.smarthome.model.DeviceCommand
 import com.homecore.smarthome.model.DiscoveredDevice
+import com.homecore.smarthome.model.HubConfig
 import com.homecore.smarthome.model.RepositorySource
 import com.homecore.smarthome.model.RoomId
 import com.homecore.smarthome.model.SmartDevice
@@ -16,6 +18,7 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.map
@@ -25,25 +28,33 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
 /**
- * Delegates to [mock] or [live] depending on [useMock]. Flipping the Mock Mode toggle
- * disconnects the old source, connects the new one, and every exposed StateFlow switches
- * over via flatMapLatest — no app restart needed.
+ * Delegates to the Mock repository or to the live backend chosen in Hub settings
+ * (HomeCore Hub or Home Assistant). Flipping Mock Mode, switching backend, or editing the hub
+ * address disconnects the old source and connects the new one; every exposed StateFlow follows
+ * via flatMapLatest — no app restart.
  */
 @OptIn(ExperimentalCoroutinesApi::class)
 class DynamicSmartHomeRepository(
     private val scope: CoroutineScope,
     private val mock: SmartHomeRepository,
-    private val live: SmartHomeRepository,
+    private val liveBackends: Map<BackendType, SmartHomeRepository>,
     useMock: StateFlow<Boolean>,
+    hubConfig: StateFlow<HubConfig>,
     private val logger: DebugLogger,
 ) : SmartHomeRepository {
 
     private val switchMutex = Mutex()
 
-    val active: StateFlow<SmartHomeRepository> = useMock
-        .map { if (it) mock else live }
-        .distinctUntilChanged()
-        .stateIn(scope, SharingStarted.Eagerly, if (useMock.value) mock else live)
+    private fun select(mockOn: Boolean, cfg: HubConfig) = if (mockOn) mock else liveBackends.getValue(cfg.backend)
+
+    /** (repository, connection-relevant config) — a change of either triggers a reconnect. */
+    private val target = combine(useMock, hubConfig) { m, cfg ->
+        val repo = select(m, cfg)
+        repo to (if (m) null else cfg.copy(topicPrefix = ""))
+    }.distinctUntilChanged()
+
+    val active: StateFlow<SmartHomeRepository> = target.map { it.first }
+        .stateIn(scope, SharingStarted.Eagerly, select(useMock.value, hubConfig.value))
 
     override val source: RepositorySource get() = active.value.source
 
@@ -55,10 +66,11 @@ class DynamicSmartHomeRepository(
     init {
         scope.launch {
             var previous: SmartHomeRepository? = null
-            active.collect { next ->
+            target.collect { (next, cfg) ->
                 switchMutex.withLock {
                     previous?.disconnect()
-                    logger.log(LogChannel.SYSTEM, LogDirection.INFO, "Data source → ${next.source}", source = next.source)
+                    val label = if (cfg == null) "MOCK" else "${cfg.backend.label} @ ${cfg.host}:${cfg.httpPort}"
+                    logger.log(LogChannel.SYSTEM, LogDirection.INFO, "Data source → $label", source = next.source)
                     previous = next
                     next.connect()
                 }
@@ -75,6 +87,9 @@ class DynamicSmartHomeRepository(
     override suspend fun sendCommand(command: DeviceCommand) = active.value.sendCommand(command)
     override suspend fun runScene(sceneId: String) = active.value.runScene(sceneId)
     override suspend fun setAutomationEnabled(ruleId: String, enabled: Boolean) = active.value.setAutomationEnabled(ruleId, enabled)
+    override suspend fun saveAutomation(rule: AutomationRule) = active.value.saveAutomation(rule)
+    override suspend fun deleteAutomation(ruleId: String) = active.value.deleteAutomation(ruleId)
+    override suspend fun triggerAutomation(ruleId: String) = active.value.triggerAutomation(ruleId)
     override fun discover(): Flow<DiscoveredDevice> = active.value.discover()
     override suspend fun pair(device: DiscoveredDevice, room: RoomId) = active.value.pair(device, room)
     override suspend fun ping() = active.value.ping()

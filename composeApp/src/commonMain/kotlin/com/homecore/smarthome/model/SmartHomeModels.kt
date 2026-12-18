@@ -1,5 +1,6 @@
 package com.homecore.smarthome.model
 
+import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 
 @Serializable
@@ -8,6 +9,7 @@ enum class RoomId(val labelEn: String, val labelAr: String) {
     LIVING_ROOM("Living Room", "الصالة"),
     BEDROOM("Bedroom", "غرفة النوم"),
     KITCHEN("Kitchen", "المطبخ"),
+    OTHER("Other", "أخرى"),
 }
 
 @Serializable
@@ -51,6 +53,8 @@ data class SmartDevice(
     val temperatureC: Double? = null,
     val humidityPercent: Int? = null,
     val batteryPercent: Int? = null,
+    /** Free-form area name from the backend (e.g. a Home Assistant area). */
+    val areaName: String? = null,
 ) {
     fun displayName(arabic: Boolean) = if (arabic) nameAr else name
     val isControllable: Boolean get() = type != DeviceType.SENSOR
@@ -91,22 +95,71 @@ data class SmartScene(
     fun displayName(arabic: Boolean) = if (arabic) nameAr else name
 }
 
+/** Numeric attribute a trigger / condition can watch (mirrors Home Assistant `numeric_state`). */
 @Serializable
-enum class TriggerType { TIME, SENSOR_ABOVE, SENSOR_BELOW, DEVICE_ON }
+enum class Metric { TEMPERATURE, HUMIDITY, POWER, BRIGHTNESS, TARGET_TEMP }
+
+fun SmartDevice.metric(m: Metric): Double? = when (m) {
+    Metric.TEMPERATURE -> temperatureC ?: ambientTempC
+    Metric.HUMIDITY -> humidityPercent?.toDouble()
+    Metric.POWER -> powerWatts
+    Metric.BRIGHTNESS -> brightness?.toDouble()
+    Metric.TARGET_TEMP -> targetTempC?.toDouble()
+}
+
+/** Home Assistant–style automation: triggers → conditions → actions. */
+@Serializable
+sealed interface AutomationTrigger {
+    /** Fires once a day at `at` (HH:mm, device local time). */
+    @Serializable @SerialName("time") data class Time(val at: String) : AutomationTrigger
+    /** Fires when a device switches to `on` (true) or `off` (false). */
+    @Serializable @SerialName("state") data class State(val deviceId: String, val on: Boolean) : AutomationTrigger
+    /** Fires when the metric crosses into the above/below window. */
+    @Serializable @SerialName("numeric_state") data class NumericState(
+        val deviceId: String, val metric: Metric, val above: Double? = null, val below: Double? = null,
+    ) : AutomationTrigger
+}
+
+@Serializable
+sealed interface AutomationCondition {
+    @Serializable @SerialName("state") data class State(val deviceId: String, val on: Boolean) : AutomationCondition
+    @Serializable @SerialName("numeric_state") data class NumericState(
+        val deviceId: String, val metric: Metric, val above: Double? = null, val below: Double? = null,
+    ) : AutomationCondition
+    /** Inclusive HH:mm window; wraps midnight when after > before. */
+    @Serializable @SerialName("time") data class TimeWindow(val after: String, val before: String) : AutomationCondition
+}
+
+@Serializable
+sealed interface AutomationAction {
+    @Serializable @SerialName("device") data class Device(val command: DeviceCommand) : AutomationAction
+    @Serializable @SerialName("scene") data class Scene(val sceneId: String) : AutomationAction
+    @Serializable @SerialName("delay") data class Delay(val seconds: Int) : AutomationAction
+    @Serializable @SerialName("notify") data class Notify(val message: String) : AutomationAction
+}
 
 @Serializable
 data class AutomationRule(
     val id: String,
     val name: String,
-    val triggerType: TriggerType,
-    val triggerDeviceId: String? = null,
-    val triggerValue: String,
-    val action: DeviceCommand,
+    val triggers: List<AutomationTrigger>,
+    val conditions: List<AutomationCondition> = emptyList(),
+    val actions: List<AutomationAction>,
     val enabled: Boolean = true,
+    val lastTriggeredMillis: Long? = null,
+    /** Set when the backend rule uses features this editor can't represent (still toggle/runnable). */
+    val readOnlyReason: String? = null,
 )
 
 @Serializable
+enum class BackendType(val label: String, val defaultPort: Int) {
+    HOMECORE_HUB("HomeCore Hub", 8080),
+    HOME_ASSISTANT("Home Assistant", 8123),
+}
+
+@Serializable
 data class HubConfig(
+    val backend: BackendType = BackendType.HOMECORE_HUB,
     val host: String = "192.168.1.10",
     val httpPort: Int = 8080,
     val mqttPort: Int = 1883,
@@ -116,6 +169,7 @@ data class HubConfig(
 ) {
     val baseUrl: String get() = "${if (useTls) "https" else "http"}://$host:$httpPort"
     val wsUrl: String get() = "${if (useTls) "wss" else "ws"}://$host:$httpPort/ws"
+    val haWebSocketUrl: String get() = "${if (useTls) "wss" else "ws"}://$host:$httpPort/api/websocket"
 }
 
 @Serializable
