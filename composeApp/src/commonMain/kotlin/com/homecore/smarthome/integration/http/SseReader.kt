@@ -1,15 +1,10 @@
 package com.homecore.smarthome.integration.http
 
-import io.ktor.network.selector.SelectorManager
-import io.ktor.network.sockets.aSocket
-import io.ktor.network.sockets.openReadChannel
-import io.ktor.network.sockets.openWriteChannel
+import com.homecore.smarthome.integration.net.TcpConnector
 import io.ktor.utils.io.ByteReadChannel
 import io.ktor.utils.io.readByteArray
 import io.ktor.utils.io.readUTF8Line
 import io.ktor.utils.io.writeStringUtf8
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.IO
 import kotlinx.coroutines.withTimeout
 import kotlin.io.encoding.Base64
 import kotlin.io.encoding.ExperimentalEncodingApi
@@ -24,17 +19,18 @@ suspend fun readServerSentEvents(
     host: String, port: Int, path: String, user: String?, password: String?,
     onOpen: () -> Unit, onEvent: suspend (String, String) -> Unit,
 ) {
-    val selector = SelectorManager(Dispatchers.IO)
+    val selector = TcpConnector()
     val socket = try {
-        withTimeout(5_000) { aSocket(selector).tcp().connect(host, port) }
+        withTimeout(5_000) { selector.connect(host, port) }
     } catch (e: Throwable) {
         selector.close(); throw e
     }
     try {
-        val out = socket.openWriteChannel(autoFlush = true)
-        val input = socket.openReadChannel()
+        val out = socket.output
+        val input = socket.input
         val auth = if (!user.isNullOrBlank()) "Authorization: Basic ${Base64.encode("$user:${password.orEmpty()}".encodeToByteArray())}\r\n" else ""
         out.writeStringUtf8("GET $path HTTP/1.1\r\nHost: $host\r\nAccept: text/event-stream\r\nCache-Control: no-cache\r\n$auth\r\n")
+        out.flush()
         val status = withTimeout(5_000) { input.readUTF8Line() } ?: error("No reply")
         val code = status.split(' ').getOrNull(1)?.toIntOrNull() ?: error("Bad reply")
         if (code == 401) error("Wrong username or password")

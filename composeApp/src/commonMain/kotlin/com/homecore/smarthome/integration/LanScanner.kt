@@ -10,10 +10,7 @@ import io.ktor.client.plugins.timeout
 import io.ktor.client.request.get
 import io.ktor.client.statement.bodyAsText
 import io.ktor.http.isSuccess
-import io.ktor.network.selector.SelectorManager
-import io.ktor.network.sockets.aSocket
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.IO
+import com.homecore.smarthome.integration.net.TcpConnector
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.channelFlow
@@ -31,7 +28,7 @@ class LanScanner(private val http: HttpClient) {
     fun scan(subnets: Collection<String>, extraHosts: Collection<String> = emptyList()): Flow<DiscoveredDevice> = channelFlow {
         val hosts = (subnets.flatMap { s -> (1..254).map { "$s.$it" } } + extraHosts).distinct()
         val gate = Semaphore(48)
-        val selector = SelectorManager(Dispatchers.IO)
+        val selector = TcpConnector()
         try {
             coroutineScope {
                 hosts.forEach { ip ->
@@ -43,7 +40,7 @@ class LanScanner(private val http: HttpClient) {
         }
     }
 
-    private suspend fun probe(ip: String, selector: SelectorManager): DiscoveredDevice? {
+    private suspend fun probe(ip: String, selector: TcpConnector): DiscoveredDevice? {
         if (tcpOpen(ip, 1883, selector)) return DiscoveredDevice(
             id = address(IntegrationKind.MQTT, ip), name = "MQTT broker", type = DeviceType.SENSOR,
             protocol = Protocol.MQTT, address = address(IntegrationKind.MQTT, ip), signalDbm = -40,
@@ -76,9 +73,9 @@ class LanScanner(private val http: HttpClient) {
         id = address(kind, ip), name = name, type = type, protocol = Protocol.WIFI, address = address(kind, ip), signalDbm = -50,
     )
 
-    private suspend fun tcpOpen(ip: String, port: Int, selector: SelectorManager): Boolean =
+    private suspend fun tcpOpen(ip: String, port: Int, selector: TcpConnector): Boolean =
         withTimeoutOrNull(700) {
-            runCatching { aSocket(selector).tcp().connect(ip, port).close(); true }.getOrDefault(false)
+            runCatching { selector.connect(ip, port).close(); true }.getOrDefault(false)
         } ?: false
 
     private suspend fun get(url: String): String? = runCatching {

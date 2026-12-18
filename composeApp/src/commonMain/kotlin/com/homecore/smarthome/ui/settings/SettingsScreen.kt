@@ -126,6 +126,13 @@ private fun SettingsMain(vm: SmartHomeViewModel, onOpenVoice: () -> Unit, onOpen
                         else "This device is the hub: it controls Zigbee2MQTT, Tasmota, Shelly and ESPHome directly and runs your automations locally — no Home Assistant, no cloud.",
                         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
+                    if (!com.homecore.smarthome.integration.net.platformSupportsLocalHub) {
+                        Text(
+                            if (lang == "ar") "لا يمكن للمتصفح فتح اتصالات MQTT/TCP مباشرة. شغّل المحور المحلي من تطبيق سطح المكتب أو الهاتف، أو اختر Home Assistant / HomeCore Hub هنا."
+                            else "Browsers can't open the raw MQTT/TCP connections the Local Hub needs. Run the Local Hub in the desktop or mobile app, or pick Home Assistant / HomeCore Hub here.",
+                            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error,
+                        )
+                    }
                     GlassPanel(Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).clickable(onClick = onOpenIntegrations), contentPadding = 14.dp) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Icon(Icons.Rounded.Hub, null, tint = MaterialTheme.colorScheme.primary)

@@ -3,7 +3,7 @@ package com.homecore.smarthome.platform
 import io.ktor.client.engine.HttpClientEngineFactory
 import kotlinx.coroutines.flow.StateFlow
 
-enum class PlatformKind { ANDROID, IOS, DESKTOP }
+enum class PlatformKind { ANDROID, IOS, DESKTOP, WEB }
 
 /** Haptics: Android Vibrator, iOS UIImpactFeedbackGenerator, Desktop no-op. */
 interface HapticFeedback {

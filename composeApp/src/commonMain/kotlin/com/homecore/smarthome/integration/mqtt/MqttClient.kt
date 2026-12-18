@@ -1,10 +1,7 @@
 package com.homecore.smarthome.integration.mqtt
 
-import io.ktor.network.selector.SelectorManager
-import io.ktor.network.sockets.Socket
-import io.ktor.network.sockets.aSocket
-import io.ktor.network.sockets.openReadChannel
-import io.ktor.network.sockets.openWriteChannel
+import com.homecore.smarthome.integration.net.TcpConnection
+import com.homecore.smarthome.integration.net.TcpConnector
 import io.ktor.utils.io.ByteReadChannel
 import io.ktor.utils.io.ByteWriteChannel
 import io.ktor.utils.io.readByte
@@ -12,8 +9,6 @@ import io.ktor.utils.io.readByteArray
 import io.ktor.utils.io.writeByteArray
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.IO
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
@@ -115,7 +110,7 @@ object MqttCodec {
     }
 }
 
-/** Minimal coroutine MQTT client over a raw TCP socket (ktor-network works on JVM, Android and iOS). */
+/** Minimal coroutine MQTT client over a raw TCP socket ([TcpConnector]: ktor-network on JVM, Android and iOS; unsupported in browsers). */
 class MqttClient(
     private val host: String,
     private val port: Int,
@@ -128,8 +123,8 @@ class MqttClient(
     val messages: SharedFlow<MqttMessage> = _messages
 
     private var scope: CoroutineScope? = null
-    private var selector: SelectorManager? = null
-    private var socket: Socket? = null
+    private var selector: TcpConnector? = null
+    private var socket: TcpConnection? = null
     private var output: ByteWriteChannel? = null
     private val writeLock = Mutex()
     private val pingLock = Mutex()
@@ -141,11 +136,11 @@ class MqttClient(
     suspend fun awaitClosed(): Throwable? = closed.await()
 
     suspend fun connect(parent: CoroutineScope) {
-        val sel = SelectorManager(Dispatchers.IO).also { selector = it }
-        val s = withTimeout(5_000) { aSocket(sel).tcp().connect(host, port) }
+        val sel = TcpConnector().also { selector = it }
+        val s = withTimeout(5_000) { sel.connect(host, port) }
         socket = s
-        val input = s.openReadChannel()
-        output = s.openWriteChannel(autoFlush = false)
+        val input = s.input
+        output = s.output
         write(MqttCodec.connect(clientId, username, password, keepAliveSec))
         val (type, body) = withTimeout(5_000) { readPacket(input) }
         require(type and 0xF0 == MqttCodec.CONNACK) { "Unexpected reply from broker" }

@@ -1,4 +1,5 @@
 import org.jetbrains.compose.desktop.application.dsl.TargetFormat
+import org.jetbrains.kotlin.gradle.ExperimentalWasmDsl
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 
 plugins {
@@ -10,6 +11,19 @@ plugins {
 }
 
 kotlin {
+    compilerOptions { freeCompilerArgs.add("-Xexpect-actual-classes") }
+
+    // Default hierarchy + a `nonWeb` group (Android, JVM, Apple) for code that needs raw TCP sockets.
+    applyDefaultHierarchyTemplate {
+        common {
+            group("nonWeb") {
+                withAndroidTarget()
+                withJvm()
+                withNative()
+            }
+        }
+    }
+
     androidTarget {
         compilerOptions { jvmTarget.set(JvmTarget.JVM_17) }
     }
@@ -22,6 +36,14 @@ kotlin {
     }
 
     jvm("desktop")
+
+    @OptIn(ExperimentalWasmDsl::class)
+    wasmJs {
+        outputModuleName.set("homecore")
+        // Bundles to composeApp.js + .wasm (index.html loads it); `wasmJsBrowserDevelopmentRun` serves it locally.
+        browser()
+        binaries.executable()
+    }
 
     sourceSets {
         val desktopMain by getting
@@ -42,13 +64,20 @@ kotlin {
             implementation(libs.kotlinx.datetime)
 
             implementation(libs.ktor.client.core)
-            implementation(libs.ktor.network)
             implementation(libs.ktor.client.websockets)
             implementation(libs.ktor.client.content.negotiation)
             implementation(libs.ktor.serialization.kotlinx.json)
 
             implementation(libs.multiplatform.settings)
             implementation(libs.multiplatform.settings.no.arg)
+        }
+        val nonWebMain by getting {
+            dependencies {
+                implementation(libs.ktor.network)
+            }
+        }
+        wasmJsMain.dependencies {
+            implementation(libs.ktor.client.js)
         }
         commonTest.dependencies {
             implementation(libs.kotlin.test)
@@ -100,11 +129,39 @@ compose.desktop {
     application {
         mainClass = "com.homecore.smarthome.MainKt"
         nativeDistributions {
-            targetFormats(TargetFormat.Dmg, TargetFormat.Msi, TargetFormat.Deb)
+            targetFormats(
+                TargetFormat.Dmg, TargetFormat.Pkg, // macOS
+                TargetFormat.Msi, TargetFormat.Exe, // Windows
+                TargetFormat.Deb, TargetFormat.Rpm, TargetFormat.AppImage, // Linux
+            )
             packageName = "HomeCore"
             packageVersion = "1.0.0"
             description = "HomeCore Smart Home Control"
             vendor = "HomeCore"
+            copyright = "© 2026 HomeCore"
+            // From `suggestRuntimeModules`, plus java.naming (DNS) and jdk.crypto.ec (TLS to https:// HA instances).
+            modules("java.instrument", "java.management", "java.prefs", "java.naming", "jdk.unsupported", "jdk.crypto.ec")
+
+            windows {
+                menu = true
+                menuGroup = "HomeCore"
+                shortcut = true
+                perUserInstall = true
+                dirChooser = true
+                // Must never change: lets newer MSIs upgrade older installs in place.
+                upgradeUuid = "6F1C2B7E-4A3D-4E8B-9C21-5D7A0E3B9F42"
+            }
+            macOS {
+                bundleID = "com.homecore.smarthome"
+                appCategory = "public.app-category.utilities"
+                dockName = "HomeCore"
+            }
+            linux {
+                packageName = "homecore"
+                shortcut = true
+                menuGroup = "Utility"
+                appCategory = "Utility"
+            }
         }
     }
 }
