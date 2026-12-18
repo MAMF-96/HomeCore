@@ -1,0 +1,6 @@
+{
+  "name": "HomeCore KMP",
+  "description": "Cross-platform Smart Home Control dashboard and Compose Multiplatform (Android, iOS, Desktop) architecture blueprint with live Mock/Live switching, voice assistant adapters, and Arabic RTL support.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
