@@ -1,0 +1,362 @@
+package com.homecore.smarthome.ui.device
+
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.PowerSettingsNew
+import androidx.compose.material.icons.rounded.Remove
+import androidx.compose.material3.FilledIconButton
+import androidx.compose.material3.FilledTonalIconButton
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.IconButtonDefaults
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.homecore.smarthome.model.AC_MAX_TEMP
+import com.homecore.smarthome.model.AC_MIN_TEMP
+import com.homecore.smarthome.model.AcMode
+import com.homecore.smarthome.model.DeviceType
+import com.homecore.smarthome.model.SmartDevice
+import com.homecore.smarthome.presentation.SmartHomeViewModel
+import com.homecore.smarthome.ui.components.GlassPanel
+import com.homecore.smarthome.ui.components.accent
+import com.homecore.smarthome.ui.components.formatOne
+import com.homecore.smarthome.ui.components.icon
+import com.homecore.smarthome.ui.components.kelvinColor
+import com.homecore.smarthome.ui.components.parseHex
+import com.homecore.smarthome.ui.components.toHex
+import com.homecore.smarthome.ui.strings.LocalStrings
+import kotlin.math.PI
+import kotlin.math.atan2
+import kotlin.math.roundToInt
+
+/** Shared device inspector: rendered inside a ModalBottomSheet (compact) or the side panel (expanded). */
+@Composable
+fun DeviceControlPanel(
+    device: SmartDevice?,
+    vm: SmartHomeViewModel,
+    arabic: Boolean,
+    pending: Boolean,
+    onClose: (() -> Unit)?,
+    modifier: Modifier = Modifier,
+) {
+    val s = LocalStrings.current
+    if (device == null) {
+        Box(modifier.fillMaxWidth().padding(32.dp), contentAlignment = Alignment.Center) {
+            Text(s.noDeviceSelected, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        return
+    }
+    val accent = device.accent()
+    Column(
+        modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.size(52.dp).clip(CircleShape).background(accent.copy(alpha = 0.2f)), contentAlignment = Alignment.Center) {
+                Icon(device.type.icon(), null, tint = accent)
+            }
+            Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
+                Text(device.displayName(arabic), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                Text(
+                    "${if (arabic) device.room.labelAr else device.room.labelEn} · ${device.protocol.name} · ${device.ipAddress}",
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            if (device.isControllable) {
+                FilledIconButton(
+                    onClick = { vm.togglePower(device) },
+                    enabled = device.isOnline && !pending,
+                    colors = IconButtonDefaults.filledIconButtonColors(
+                        containerColor = if (device.isOn) accent else MaterialTheme.colorScheme.surfaceVariant,
+                        contentColor = if (device.isOn) Color.Black else MaterialTheme.colorScheme.onSurface,
+                    ),
+                    modifier = Modifier.size(52.dp),
+                ) { Icon(Icons.Rounded.PowerSettingsNew, s.power) }
+            }
+            if (onClose != null) IconButton(onClick = onClose) { Icon(Icons.Rounded.Close, s.dismiss) }
+        }
+
+        when (device.type) {
+            DeviceType.LIGHT -> LightControls(device, vm)
+            DeviceType.AC -> AcControls(device, vm, arabic)
+            DeviceType.SWITCH -> SwitchControls(device)
+            DeviceType.SENSOR -> SensorControls(device)
+        }
+        Spacer(Modifier.height(12.dp))
+    }
+}
+
+@Composable
+private fun Section(title: String, trailing: String? = null, content: @Composable () -> Unit) {
+    GlassPanel(Modifier.fillMaxWidth()) {
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row {
+                Text(title, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f))
+                trailing?.let { Text(it, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold) }
+            }
+            content()
+        }
+    }
+}
+
+// ------------------------------------------ LIGHT ------------------------------------------
+
+private val Presets = listOf("#FFFFFF", "#FFD8A8", "#FF6B6B", "#FFB74D", "#5BE3A8", "#4FD8EB", "#7CC7FF", "#8B7CF6", "#F472B6")
+
+@Composable
+private fun LightControls(d: SmartDevice, vm: SmartHomeViewModel) {
+    val s = LocalStrings.current
+    var brightness by remember(d.id) { mutableFloatStateOf((d.brightness ?: 0).toFloat()) }
+    var kelvin by remember(d.id) { mutableFloatStateOf((d.colorTempKelvin ?: 4000).toFloat()) }
+    var hue by remember(d.id) { mutableFloatStateOf(0f) }
+    var dragging by remember { mutableStateOf(false) }
+    LaunchedEffect(d.brightness, d.colorTempKelvin) {
+        if (!dragging) { brightness = (d.brightness ?: 0).toFloat(); kelvin = (d.colorTempKelvin ?: 4000).toFloat() }
+    }
+    val accent = d.accent()
+
+    Section(s.brightness, "${brightness.roundToInt()}%") {
+        Slider(
+            value = brightness, onValueChange = { dragging = true; brightness = it }, valueRange = 0f..100f,
+            onValueChangeFinished = { dragging = false; vm.setBrightness(d, brightness.roundToInt()) },
+            colors = SliderDefaults.colors(thumbColor = accent, activeTrackColor = accent),
+        )
+    }
+    Section(s.colorTemperature, "${kelvin.roundToInt()}K") {
+        Box(Modifier.fillMaxWidth().height(10.dp).clip(CircleShape).background(Brush.horizontalGradient(listOf(kelvinColor(2700), kelvinColor(6500)))))
+        Slider(
+            value = kelvin, onValueChange = { dragging = true; kelvin = it }, valueRange = 2700f..6500f,
+            onValueChangeFinished = { dragging = false; vm.setColorTemp(d, (kelvin / 100).roundToInt() * 100) },
+            colors = SliderDefaults.colors(thumbColor = kelvinColor(kelvin.toInt()), activeTrackColor = Color.Transparent, inactiveTrackColor = Color.Transparent),
+        )
+    }
+    Section(s.color, d.rgbHex) {
+        val hues = remember { (0..6).map { Color.hsv(it * 60f % 360f, 1f, 1f) } }
+        Box(Modifier.fillMaxWidth().height(10.dp).clip(CircleShape).background(Brush.horizontalGradient(hues)))
+        Slider(
+            value = hue, onValueChange = { hue = it }, valueRange = 0f..359f,
+            onValueChangeFinished = { vm.setRgb(d, Color.hsv(hue, 0.85f, 1f).toHex()) },
+            colors = SliderDefaults.colors(thumbColor = Color.hsv(hue, 0.85f, 1f), activeTrackColor = Color.Transparent, inactiveTrackColor = Color.Transparent),
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Presets.forEach { hex ->
+                val c = parseHex(hex) ?: Color.White
+                val selected = d.rgbHex.equals(hex, ignoreCase = true)
+                Box(
+                    Modifier.size(28.dp).clip(CircleShape).background(c)
+                        .border(if (selected) 3.dp else 1.dp, if (selected) MaterialTheme.colorScheme.primary else Color.White.copy(alpha = 0.2f), CircleShape)
+                        .clickable { vm.setRgb(d, hex) }
+                )
+            }
+        }
+    }
+}
+
+// ------------------------------------------ AC ---------------------------------------------
+
+@Composable
+private fun AcControls(d: SmartDevice, vm: SmartHomeViewModel, arabic: Boolean) {
+    val s = LocalStrings.current
+    val accent = d.accent()
+    var temp by remember(d.id) { mutableStateOf(d.targetTempC ?: 24) }
+    var dragging by remember { mutableStateOf(false) }
+    LaunchedEffect(d.targetTempC) { if (!dragging) temp = d.targetTempC ?: 24 }
+    val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+
+    Section(s.targetTemperature) {
+        Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+            TemperatureDial(
+                value = temp, accent = if (d.isOn) accent else MaterialTheme.colorScheme.onSurfaceVariant,
+                mirrored = rtl,
+                onDrag = { dragging = true; temp = it },
+                onDragEnd = { dragging = false; vm.setTargetTemp(d, temp) },
+                modifier = Modifier.width(220.dp).aspectRatio(1f),
+            )
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                AnimatedContent(temp) { t -> Text("$t°", fontSize = 56.sp, fontWeight = FontWeight.Light) }
+                Text("${s.temperature}: ${d.ambientTempC}°", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
+            FilledTonalIconButton(onClick = { if (temp > AC_MIN_TEMP) { temp--; vm.setTargetTemp(d, temp) } }) { Icon(Icons.Rounded.Remove, "-") }
+            Text("$AC_MIN_TEMP° – $AC_MAX_TEMP°", Modifier.padding(horizontal = 24.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
+            FilledTonalIconButton(onClick = { if (temp < AC_MAX_TEMP) { temp++; vm.setTargetTemp(d, temp) } }) { Icon(Icons.Rounded.Add, "+") }
+        }
+    }
+    Section(s.mode) {
+        SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+            AcMode.entries.forEachIndexed { i, m ->
+                SegmentedButton(
+                    selected = d.acMode == m,
+                    onClick = { vm.setAcMode(d, m) },
+                    shape = SegmentedButtonDefaults.itemShape(i, AcMode.entries.size),
+                ) { Text(m.label(arabic)) }
+            }
+        }
+    }
+}
+
+private fun AcMode.label(ar: Boolean) = when (this) {
+    AcMode.COOL -> if (ar) "تبريد" else "Cool"
+    AcMode.HEAT -> if (ar) "تدفئة" else "Heat"
+    AcMode.FAN -> if (ar) "مروحة" else "Fan"
+    AcMode.AUTO -> if (ar) "تلقائي" else "Auto"
+}
+
+/** 270° arc dial. Drag around the ring to pick 16–30 °C. */
+@Composable
+private fun TemperatureDial(
+    value: Int, accent: Color, mirrored: Boolean,
+    onDrag: (Int) -> Unit, onDragEnd: () -> Unit, modifier: Modifier,
+) {
+    val track = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f)
+    val fraction by animateFloatAsState((value - AC_MIN_TEMP).toFloat() / (AC_MAX_TEMP - AC_MIN_TEMP))
+    Canvas(
+        modifier.pointerInput(mirrored) {
+            fun pick(p: Offset) {
+                val c = Offset(size.width / 2f, size.height / 2f)
+                var deg = (atan2(p.y - c.y, p.x - c.x) * 180 / PI).toFloat()   // -180..180, 0 = east
+                if (mirrored) deg = 180f - deg
+                var fromStart = (deg - 135f + 360f) % 360f                       // arc starts at 135°
+                if (fromStart > 270f) fromStart = if (fromStart > 315f) 0f else 270f
+                val t = AC_MIN_TEMP + (fromStart / 270f * (AC_MAX_TEMP - AC_MIN_TEMP)).roundToInt()
+                onDrag(t.coerceIn(AC_MIN_TEMP, AC_MAX_TEMP))
+            }
+            detectDragGestures(onDragStart = ::pick, onDragEnd = onDragEnd, onDragCancel = onDragEnd) { change, _ -> pick(change.position) }
+        }
+    ) {
+        val stroke = 18.dp.toPx()
+        val inset = stroke / 2 + 4.dp.toPx()
+        val arcSize = Size(size.width - inset * 2, size.height - inset * 2)
+        val topLeft = Offset(inset, inset)
+        val start = 135f
+        drawArc(track, start, 270f, false, topLeft, arcSize, style = Stroke(stroke, cap = StrokeCap.Round))
+        val sweep = 270f * fraction
+        drawArc(
+            Brush.sweepGradient(listOf(accent.copy(alpha = 0.4f), accent, accent.copy(alpha = 0.4f))),
+            if (mirrored) start + 270f - sweep else start, sweep, false, topLeft, arcSize,
+            style = Stroke(stroke, cap = StrokeCap.Round),
+        )
+    }
+}
+
+// ------------------------------------------ SWITCH -----------------------------------------
+
+@Composable
+private fun SwitchControls(d: SmartDevice) {
+    val s = LocalStrings.current
+    val history = remember(d.id) { mutableStateListOf<Float>() }
+    LaunchedEffect(d.powerWatts) {
+        history.add((d.powerWatts ?: 0.0).toFloat())
+        if (history.size > 40) history.removeAt(0)
+    }
+    val accent = d.accent()
+    Section(s.consumption) {
+        Row(verticalAlignment = Alignment.Bottom) {
+            Text(formatOne(d.powerWatts ?: 0.0), fontSize = 48.sp, fontWeight = FontWeight.Light, color = if (d.isOn) accent else MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(" W", style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(bottom = 10.dp))
+        }
+        Canvas(Modifier.fillMaxWidth().height(80.dp)) {
+            if (history.size < 2) return@Canvas
+            val max = (history.maxOrNull() ?: 1f).coerceAtLeast(1f) * 1.15f
+            val step = size.width / (history.size - 1)
+            val path = Path()
+            history.forEachIndexed { i, v ->
+                val x = i * step; val y = size.height - v / max * size.height
+                if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
+            }
+            val fill = Path().apply { addPath(path); lineTo(size.width, size.height); lineTo(0f, size.height); close() }
+            drawPath(fill, Brush.verticalGradient(listOf(accent.copy(alpha = 0.35f), Color.Transparent)))
+            drawPath(path, accent, style = Stroke(2.dp.toPx(), cap = StrokeCap.Round))
+        }
+    }
+}
+
+// ------------------------------------------ SENSOR -----------------------------------------
+
+@Composable
+private fun SensorControls(d: SmartDevice) {
+    val s = LocalStrings.current
+    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        Gauge(s.temperature, "${d.temperatureC ?: "-"}°C", (((d.temperatureC ?: 0.0) - 10) / 30).toFloat(), Color(0xFFFFB74D), Modifier.weight(1f))
+        Gauge(s.humidity, "${d.humidityPercent ?: "-"}%", (d.humidityPercent ?: 0) / 100f, Color(0xFF7CC7FF), Modifier.weight(1f))
+    }
+    Section(s.battery, "${d.batteryPercent ?: "-"}%") {
+        Box(Modifier.fillMaxWidth().height(8.dp).clip(RoundedCornerShape(4.dp)).background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f))) {
+            Box(Modifier.fillMaxWidth((d.batteryPercent ?: 0) / 100f).height(8.dp).background(Color(0xFF5BE3A8)))
+        }
+        Text(s.readOnly, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+}
+
+@Composable
+private fun Gauge(label: String, value: String, fraction: Float, color: Color, modifier: Modifier) {
+    val f by animateFloatAsState(fraction.coerceIn(0f, 1f))
+    val track = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f)
+    GlassPanel(modifier) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.fillMaxWidth()) {
+            Box(contentAlignment = Alignment.Center, modifier = Modifier.size(110.dp)) {
+                Canvas(Modifier.size(110.dp)) {
+                    val st = Stroke(10.dp.toPx(), cap = StrokeCap.Round)
+                    drawArc(track, 0f, 360f, false, style = st)
+                    drawArc(color, -90f, 360f * f, false, style = st)
+                }
+                Text(value, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+            }
+            Spacer(Modifier.height(8.dp))
+            Text(label, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    }
+}

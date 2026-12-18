@@ -1,0 +1,37 @@
+package com.homecore.smarthome.repository
+
+import com.homecore.smarthome.model.AutomationRule
+import com.homecore.smarthome.model.ConnectionState
+import com.homecore.smarthome.model.DeviceCommand
+import com.homecore.smarthome.model.DiscoveredDevice
+import com.homecore.smarthome.model.RepositorySource
+import com.homecore.smarthome.model.SmartDevice
+import com.homecore.smarthome.model.SmartScene
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.StateFlow
+
+interface SmartHomeRepository {
+    val source: RepositorySource
+    val devices: StateFlow<List<SmartDevice>>
+    val scenes: StateFlow<List<SmartScene>>
+    val automations: StateFlow<List<AutomationRule>>
+    val connectionState: StateFlow<ConnectionState>
+
+    /** Called when this repository becomes the active source. */
+    suspend fun connect()
+
+    /** Called when another source takes over. Must release sockets / jobs. */
+    suspend fun disconnect()
+
+    suspend fun refresh(): Result<Unit>
+    suspend fun sendCommand(command: DeviceCommand): Result<SmartDevice>
+    suspend fun runScene(sceneId: String): Result<Unit>
+    suspend fun setAutomationEnabled(ruleId: String, enabled: Boolean): Result<Unit>
+
+    /** Emits devices as they are found; completes when the scan finishes. */
+    fun discover(): Flow<DiscoveredDevice>
+    suspend fun pair(device: DiscoveredDevice, room: com.homecore.smarthome.model.RoomId): Result<SmartDevice>
+
+    /** Returns round-trip latency in ms. */
+    suspend fun ping(): Result<Long>
+}

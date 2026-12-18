@@ -1,0 +1,292 @@
+package com.homecore.smarthome.presentation
+
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import com.homecore.smarthome.debug.LogChannel
+import com.homecore.smarthome.debug.LogDirection
+import com.homecore.smarthome.di.AppContainer
+import com.homecore.smarthome.model.DeviceCommand
+import com.homecore.smarthome.model.DiscoveredDevice
+import com.homecore.smarthome.model.HubConfig
+import com.homecore.smarthome.model.RoomId
+import com.homecore.smarthome.model.SmartDevice
+import com.homecore.smarthome.platform.AssistantIntent
+import com.homecore.smarthome.platform.DeepLinkRouter
+import com.homecore.smarthome.platform.VoiceInputState
+import com.homecore.smarthome.voice.AssistantKind
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.receiveAsFlow
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+
+enum class AppTab { HOME, SCENES, DEVICES, SETTINGS }
+
+data class UiMessage(val text: String, val isError: Boolean = false)
+
+data class DiscoveryState(
+    val scanning: Boolean = false,
+    val found: List<DiscoveredDevice> = emptyList(),
+    val pairing: String? = null,
+    val paired: Set<String> = emptySet(),
+)
+
+data class CommandPaletteState(
+    val open: Boolean = false,
+    val text: String = "",
+    val busy: Boolean = false,
+    val lastResult: UiMessage? = null,
+)
+
+class SmartHomeViewModel(private val c: AppContainer) : ViewModel() {
+    private val repo = c.repository
+    private val prefs = c.preferences
+    val haptics = c.platform.haptics
+    val voiceInput = c.platform.voiceInput
+
+    val devices = repo.devices
+    val scenes = repo.scenes
+    val automations = repo.automations
+    val connection = repo.connectionState
+    val logs = c.logger.entries
+    val assistants = c.assistantIntegrations.status
+
+    val isMockMode = prefs.isMockModeEnabled
+    val isDeveloperMode = prefs.isDeveloperModeUnlocked
+    val latencyMs = prefs.mockLatencyMs
+    val simulateErrors = prefs.simulateErrors
+    val languageCode = prefs.languageCode
+    val isDarkTheme = prefs.isDarkTheme
+    val hubConfig = prefs.hubConfig
+    val webhookUrl = prefs.webhookUrl
+    val isArabic: Boolean get() = languageCode.value == "ar"
+
+    private val _tab = MutableStateFlow(AppTab.HOME)
+    val tab = _tab.asStateFlow()
+
+    private val _room = MutableStateFlow(RoomId.ALL)
+    val room = _room.asStateFlow()
+
+    private val _selectedId = MutableStateFlow<String?>(null)
+    val selectedDevice: StateFlow<SmartDevice?> = combine(devices, _selectedId) { list, id -> list.firstOrNull { it.id == id } }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, null)
+
+    val visibleDevices: StateFlow<List<SmartDevice>> = combine(devices, _room) { list, r ->
+        if (r == RoomId.ALL) list else list.filter { it.room == r }
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, devices.value)
+
+    private val _pending = MutableStateFlow<Set<String>>(emptySet())
+    val pendingDevices = _pending.asStateFlow()
+
+    private val _mockBannerDismissed = MutableStateFlow(false)
+    val mockBannerDismissed = _mockBannerDismissed.asStateFlow()
+
+    private val _discovery = MutableStateFlow(DiscoveryState())
+    val discovery = _discovery.asStateFlow()
+
+    private val _palette = MutableStateFlow(CommandPaletteState())
+    val palette = _palette.asStateFlow()
+
+    private val _pingResult = MutableStateFlow<UiMessage?>(null)
+    val pingResult = _pingResult.asStateFlow()
+
+    private val _messages = Channel<UiMessage>(Channel.BUFFERED)
+    val messages = _messages.receiveAsFlow()
+
+    private var versionTaps = 0
+    private var scanJob: Job? = null
+
+    init {
+        viewModelScope.launch {
+            DeepLinkRouter.intents.collect { intent ->
+                DeepLinkRouter.consumed()
+                handleAssistantIntent(intent)
+            }
+        }
+        viewModelScope.launch {
+            voiceInput.state.collect { s ->
+                when (s) {
+                    is VoiceInputState.Partial -> _palette.update { it.copy(text = s.text) }
+                    is VoiceInputState.Result -> { _palette.update { it.copy(text = s.text) }; submitCommand(s.text) }
+                    is VoiceInputState.Error -> _palette.update { it.copy(lastResult = UiMessage(s.message, true)) }
+                    else -> Unit
+                }
+            }
+        }
+    }
+
+    // ---- navigation / selection -----------------------------------------------------------
+    fun selectTab(t: AppTab) { _tab.value = t }
+    fun selectRoom(r: RoomId) { haptics.tick(); _room.value = r }
+    fun selectDevice(id: String?) { _selectedId.value = id }
+    fun dismissMockBanner() { _mockBannerDismissed.value = true }
+
+    // ---- device control -------------------------------------------------------------------
+    fun togglePower(d: SmartDevice) = send(DeviceCommand(d.id, isOn = !d.isOn))
+    fun setBrightness(d: SmartDevice, v: Int) = send(DeviceCommand(d.id, isOn = v > 0, brightness = v))
+    fun setColorTemp(d: SmartDevice, k: Int) = send(DeviceCommand(d.id, colorTempKelvin = k))
+    fun setRgb(d: SmartDevice, hex: String) = send(DeviceCommand(d.id, rgbHex = hex))
+    fun setTargetTemp(d: SmartDevice, t: Int) = send(DeviceCommand(d.id, targetTempC = t))
+    fun setAcMode(d: SmartDevice, m: com.homecore.smarthome.model.AcMode) = send(DeviceCommand(d.id, isOn = true, acMode = m))
+
+    fun send(cmd: DeviceCommand) {
+        haptics.tick()
+        _pending.update { it + cmd.deviceId }
+        viewModelScope.launch {
+            repo.sendCommand(cmd)
+                .onFailure { haptics.error(); _messages.send(UiMessage(it.message ?: "Command failed", true)) }
+            _pending.update { it - cmd.deviceId }
+        }
+    }
+
+    fun runScene(id: String) = viewModelScope.launch {
+        haptics.tick()
+        val name = scenes.value.firstOrNull { it.id == id }?.displayName(isArabic) ?: id
+        repo.runScene(id)
+            .onSuccess { haptics.success(); _messages.send(UiMessage((if (isArabic) "تم تشغيل: " else "Scene activated: ") + name)) }
+            .onFailure { haptics.error(); _messages.send(UiMessage(it.message ?: "Scene failed", true)) }
+    }
+
+    fun setAutomation(id: String, enabled: Boolean) = viewModelScope.launch {
+        repo.setAutomationEnabled(id, enabled).onFailure { _messages.send(UiMessage(it.message ?: "Error", true)) }
+    }
+
+    fun refresh() = viewModelScope.launch {
+        repo.refresh().onFailure { _messages.send(UiMessage(it.message ?: "Refresh failed", true)) }
+    }
+
+    // ---- command palette / voice ----------------------------------------------------------
+    fun openPalette() { _palette.value = CommandPaletteState(open = true) }
+    fun closePalette() { voiceInput.stop(); _palette.update { it.copy(open = false) } }
+    fun updatePaletteText(t: String) = _palette.update { it.copy(text = t) }
+
+    fun startListening() {
+        if (!voiceInput.isSupported) return
+        haptics.tick()
+        voiceInput.start(if (isArabic) "ar-SA" else "en-US")
+    }
+
+    fun stopListening() = voiceInput.stop()
+
+    fun submitCommand(text: String = _palette.value.text) {
+        if (text.isBlank()) return
+        _palette.update { it.copy(busy = true) }
+        viewModelScope.launch {
+            c.logger.log(LogChannel.VOICE, LogDirection.IN, "\"$text\"")
+            val r = c.voiceCommandHandler.execute(text, repo, isArabic)
+            c.logger.log(LogChannel.VOICE, if (r.success) LogDirection.INFO else LogDirection.ERROR, r.message)
+            if (r.success) haptics.success() else haptics.error()
+            _palette.update { it.copy(busy = false, lastResult = UiMessage(r.message, !r.success), text = if (r.success) "" else it.text) }
+        }
+    }
+
+    private fun handleAssistantIntent(intent: AssistantIntent) {
+        c.logger.log(LogChannel.SIRI, LogDirection.IN, "OS assistant intent: $intent")
+        when (intent) {
+            is AssistantIntent.RunScene -> runScene(intent.sceneId)
+            is AssistantIntent.SetPower -> send(DeviceCommand(intent.deviceId, isOn = intent.on))
+            is AssistantIntent.FreeText -> submitCommand(intent.text)
+        }
+    }
+
+    // ---- discovery ------------------------------------------------------------------------
+    fun startScan() {
+        scanJob?.cancel()
+        _discovery.update { it.copy(scanning = true, found = emptyList()) }
+        scanJob = viewModelScope.launch {
+            try {
+                repo.discover().collect { d -> _discovery.update { s -> s.copy(found = s.found + d) } }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _messages.send(UiMessage(e.message ?: "Scan failed", true))
+            } finally {
+                _discovery.update { it.copy(scanning = false) }
+            }
+        }
+    }
+
+    fun stopScan() { scanJob?.cancel() }
+
+    fun pair(d: DiscoveredDevice, room: RoomId) = viewModelScope.launch {
+        _discovery.update { it.copy(pairing = d.id) }
+        repo.pair(d, room)
+            .onSuccess { haptics.success(); _discovery.update { s -> s.copy(paired = s.paired + d.id) }; _messages.send(UiMessage("${d.name} ✓")) }
+            .onFailure { haptics.error(); _messages.send(UiMessage(it.message ?: "Pairing failed", true)) }
+        _discovery.update { it.copy(pairing = null) }
+    }
+
+    // ---- settings -------------------------------------------------------------------------
+    fun setLanguage(code: String) = prefs.setLanguageCode(code)
+    fun setDarkTheme(dark: Boolean) = prefs.setDarkTheme(dark)
+    fun setHubConfig(cfg: HubConfig) = prefs.setHubConfig(cfg)
+    fun setWebhookUrl(url: String) = prefs.setWebhookUrl(url)
+
+    /** Returns remaining taps (0 when unlocked). */
+    fun onVersionTapped(): Int {
+        if (prefs.isDeveloperModeUnlocked.value) return 0
+        versionTaps++
+        haptics.tick()
+        if (versionTaps >= 5) {
+            prefs.setDeveloperModeUnlocked(true)
+            haptics.success()
+            viewModelScope.launch { _messages.send(UiMessage(if (isArabic) "تم تفعيل وضع المطور" else "Developer Mode unlocked")) }
+            return 0
+        }
+        return 5 - versionTaps
+    }
+
+    fun lockDeveloperMode() { versionTaps = 0; prefs.setDeveloperModeUnlocked(false) }
+
+    // ---- developer mode -------------------------------------------------------------------
+    fun setMockMode(enabled: Boolean) { haptics.tick(); _mockBannerDismissed.value = false; prefs.setMockModeEnabled(enabled) }
+    fun setLatency(ms: Long) = prefs.setMockLatencyMs(ms)
+    fun setSimulateErrors(enabled: Boolean) = prefs.setSimulateErrors(enabled)
+    fun clearLogs() = c.logger.clear()
+
+    fun testHubConnection() = viewModelScope.launch {
+        _pingResult.value = UiMessage(if (isArabic) "جارٍ الاختبار…" else "Testing…")
+        val target = if (isMockMode.value) "mock hub" else hubConfig.value.baseUrl
+        c.logger.log(LogChannel.HTTP, LogDirection.OUT, "Ping $target")
+        _pingResult.value = repo.ping().fold(
+            { UiMessage("✓ $target reachable · ${it}ms") },
+            { UiMessage("✗ $target: ${it.message}", true) },
+        )
+    }
+
+    fun simulateDirective(kind: AssistantKind) = viewModelScope.launch {
+        val list = devices.value
+        val raw = when (kind) {
+            AssistantKind.ALEXA -> {
+                val ac = list.firstOrNull { it.type == com.homecore.smarthome.model.DeviceType.AC }
+                val light = list.firstOrNull { it.type == com.homecore.smarthome.model.DeviceType.LIGHT }
+                if (ac != null && (light == null || light.isOn)) c.voiceAssistantAdapter.sampleAlexaThermostatDirective(ac.id, 21)
+                else c.voiceAssistantAdapter.sampleAlexaDirective(light?.id ?: list.first().id, true)
+            }
+            AssistantKind.GOOGLE -> {
+                val light = list.firstOrNull { it.type == com.homecore.smarthome.model.DeviceType.LIGHT } ?: list.first()
+                c.voiceAssistantAdapter.sampleGoogleExecute(light.id, (20..90).random())
+            }
+            AssistantKind.SIRI -> { DeepLinkRouter.handle("homecore://scene/${scenes.value.firstOrNull()?.id}"); return@launch }
+            AssistantKind.WEBHOOK -> { c.assistantIntegrations.sync(AssistantKind.WEBHOOK); return@launch }
+        }
+        c.assistantIntegrations.simulateDirective(kind, raw)
+            .onSuccess { _messages.send(UiMessage("${kind.title}: directive OK")) }
+            .onFailure { _messages.send(UiMessage("${kind.title}: ${it.message}", true)) }
+    }
+
+    fun simulateRawDirective(kind: AssistantKind, raw: String) = viewModelScope.launch {
+        c.assistantIntegrations.simulateDirective(kind, raw)
+            .onFailure { _messages.send(UiMessage("${kind.title}: ${it.message}", true)) }
+    }
+
+    fun toggleAssistant(kind: AssistantKind) = c.assistantIntegrations.toggleLink(kind)
+    fun syncAssistant(kind: AssistantKind) = c.assistantIntegrations.sync(kind)
+}

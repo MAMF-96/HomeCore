@@ -1,0 +1,161 @@
+package com.homecore.smarthome.ui.settings
+
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
+import androidx.compose.material.icons.rounded.RecordVoiceOver
+import androidx.compose.material3.Button
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.unit.dp
+import com.homecore.smarthome.presentation.SmartHomeViewModel
+import com.homecore.smarthome.ui.components.GlassPanel
+import com.homecore.smarthome.ui.strings.LocalStrings
+
+const val APP_VERSION = "1.0.0 (1)"
+
+@Composable
+fun SettingsScreen(vm: SmartHomeViewModel, arabic: Boolean) {
+    var page by rememberSaveable { mutableStateOf("main") }
+    AnimatedContent(page) { p ->
+        when (p) {
+            "voice" -> VoiceAssistantsScreen(vm, arabic, onBack = { page = "main" })
+            else -> SettingsMain(vm, onOpenVoice = { page = "voice" })
+        }
+    }
+}
+
+@Composable
+internal fun SettingsCard(title: String, content: @Composable () -> Unit) {
+    GlassPanel(Modifier.fillMaxWidth()) {
+        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+            content()
+        }
+    }
+}
+
+@Composable
+internal fun SwitchRow(title: String, subtitle: String?, checked: Boolean, onChange: (Boolean) -> Unit) {
+    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+        Column(Modifier.weight(1f)) {
+            Text(title)
+            subtitle?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+        }
+        Switch(checked = checked, onCheckedChange = onChange)
+    }
+}
+
+@Composable
+private fun SettingsMain(vm: SmartHomeViewModel, onOpenVoice: () -> Unit) {
+    val s = LocalStrings.current
+    val hub by vm.hubConfig.collectAsState()
+    val lang by vm.languageCode.collectAsState()
+    val dark by vm.isDarkTheme.collectAsState()
+    val dev by vm.isDeveloperMode.collectAsState()
+    var tapsLeft by remember { mutableStateOf<Int?>(null) }
+
+    var host by remember(hub) { mutableStateOf(hub.host) }
+    var httpPort by remember(hub) { mutableStateOf(hub.httpPort.toString()) }
+    var mqttPort by remember(hub) { mutableStateOf(hub.mqttPort.toString()) }
+    var prefix by remember(hub) { mutableStateOf(hub.topicPrefix) }
+    var tls by remember(hub) { mutableStateOf(hub.useTls) }
+    var token by remember(hub) { mutableStateOf(hub.apiToken) }
+
+    Column(
+        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Column(Modifier.widthIn(max = 760.dp).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Text(s.settings, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+
+            SettingsCard(s.hubConfig) {
+                OutlinedTextField(host, { host = it }, label = { Text(s.host) }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(httpPort, { httpPort = it.filter(Char::isDigit) }, label = { Text(s.httpPort) }, singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.weight(1f))
+                    OutlinedTextField(mqttPort, { mqttPort = it.filter(Char::isDigit) }, label = { Text(s.mqttPort) }, singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.weight(1f))
+                }
+                OutlinedTextField(prefix, { prefix = it }, label = { Text(s.topicPrefix) }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(token, { token = it }, label = { Text(s.apiToken) }, singleLine = true,
+                    visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth())
+                SwitchRow(s.useTls, null, tls) { tls = it }
+                Button(onClick = {
+                    vm.setHubConfig(hub.copy(
+                        host = host.trim(), httpPort = httpPort.toIntOrNull() ?: hub.httpPort, mqttPort = mqttPort.toIntOrNull() ?: hub.mqttPort,
+                        topicPrefix = prefix.trim(), useTls = tls, apiToken = token.trim(),
+                    ))
+                }) { Text(s.save) }
+            }
+
+            GlassPanel(Modifier.fillMaxWidth().clip(RoundedCornerShape(24.dp)).clickable(onClick = onOpenVoice)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Rounded.RecordVoiceOver, null, tint = MaterialTheme.colorScheme.primary)
+                    Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
+                        Text(s.voiceAssistants, fontWeight = FontWeight.SemiBold)
+                        Text(s.voiceAssistantsDesc, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, null)
+                }
+            }
+
+            SettingsCard(s.appearance) {
+                Text(s.language, style = MaterialTheme.typography.labelLarge)
+                SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+                    listOf("en" to "English", "ar" to "العربية").forEachIndexed { i, (code, label) ->
+                        SegmentedButton(selected = lang == code, onClick = { vm.setLanguage(code) }, shape = SegmentedButtonDefaults.itemShape(i, 2)) { Text(label) }
+                    }
+                }
+                SwitchRow(s.darkTheme, null, dark, vm::setDarkTheme)
+            }
+
+            SettingsCard(s.about) {
+                Row(
+                    Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).clickable { tapsLeft = vm.onVersionTapped() }.padding(vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(s.version, Modifier.weight(1f))
+                    Text(APP_VERSION, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                AnimatedVisibility(!dev && (tapsLeft ?: 5) in 1..3) {
+                    Text("${tapsLeft} ${s.tapsToDev}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
+                }
+            }
+
+            AnimatedVisibility(dev) { DeveloperModeSection(vm) }
+        }
+    }
+}

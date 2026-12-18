@@ -1,0 +1,93 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Google Assistant App Actions + static launcher shortcuts.
+  "Hey Google, open Movie Night on HomeCore"   → shortcut / actions.intent.OPEN_APP_FEATURE
+  "Hey Google, turn on kitchen light with HomeCore" → capability below with free-text command
+  Deep links are routed by MainActivity → DeepLinkRouter (commonMain).
+-->
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <!-- Open a feature (scene) by name -->
+    <capability android:name="actions.intent.OPEN_APP_FEATURE">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:targetPackage="com.homecore.smarthome"
+            android:targetClass="com.homecore.smarthome.MainActivity">
+            <url-template android:value="homecore://scene/{feature}" />
+            <parameter
+                android:name="feature"
+                android:key="feature"
+                android:mimeType="https://schema.org/Thing" />
+        </intent>
+    </capability>
+
+    <!-- Free-text command fallback (handled by VoiceCommandHandler, EN + AR) -->
+    <capability android:name="actions.intent.GET_THING">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:targetPackage="com.homecore.smarthome"
+            android:targetClass="com.homecore.smarthome.MainActivity">
+            <url-template android:value="homecore://command{?text}" />
+            <parameter
+                android:name="thing.name"
+                android:key="text" />
+        </intent>
+    </capability>
+
+    <shortcut
+        android:shortcutId="good_morning"
+        android:enabled="true"
+        android:icon="@drawable/ic_shortcut"
+        android:shortcutShortLabel="@string/scene_good_morning">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:targetPackage="com.homecore.smarthome"
+            android:targetClass="com.homecore.smarthome.MainActivity"
+            android:data="homecore://scene/good_morning" />
+        <capability-binding android:key="actions.intent.OPEN_APP_FEATURE">
+            <parameter-binding android:key="feature" android:value="@array/synonyms_good_morning" />
+        </capability-binding>
+    </shortcut>
+
+    <shortcut
+        android:shortcutId="movie_night"
+        android:enabled="true"
+        android:icon="@drawable/ic_shortcut"
+        android:shortcutShortLabel="@string/scene_movie_night">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:targetPackage="com.homecore.smarthome"
+            android:targetClass="com.homecore.smarthome.MainActivity"
+            android:data="homecore://scene/movie_night" />
+        <capability-binding android:key="actions.intent.OPEN_APP_FEATURE">
+            <parameter-binding android:key="feature" android:value="@array/synonyms_movie_night" />
+        </capability-binding>
+    </shortcut>
+
+    <shortcut
+        android:shortcutId="away_mode"
+        android:enabled="true"
+        android:icon="@drawable/ic_shortcut"
+        android:shortcutShortLabel="@string/scene_away_mode">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:targetPackage="com.homecore.smarthome"
+            android:targetClass="com.homecore.smarthome.MainActivity"
+            android:data="homecore://scene/away_mode" />
+        <capability-binding android:key="actions.intent.OPEN_APP_FEATURE">
+            <parameter-binding android:key="feature" android:value="@array/synonyms_away_mode" />
+        </capability-binding>
+    </shortcut>
+
+    <shortcut
+        android:shortcutId="living_light_on"
+        android:enabled="true"
+        android:icon="@drawable/ic_shortcut"
+        android:shortcutShortLabel="@string/shortcut_living_light">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:targetPackage="com.homecore.smarthome"
+            android:targetClass="com.homecore.smarthome.MainActivity"
+            android:data="homecore://device/light_living/on" />
+    </shortcut>
+</shortcuts>

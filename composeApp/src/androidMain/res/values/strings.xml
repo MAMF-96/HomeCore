@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">HomeCore</string>
+    <string name="scene_good_morning">Good Morning</string>
+    <string name="scene_movie_night">Movie Night</string>
+    <string name="scene_away_mode">Away Mode</string>
+    <string name="shortcut_living_light">Living room light</string>
+
+    <string-array name="synonyms_good_morning">
+        <item>good morning</item>
+        <item>morning scene</item>
+    </string-array>
+    <string-array name="synonyms_movie_night">
+        <item>movie night</item>
+        <item>cinema mode</item>
+    </string-array>
+    <string-array name="synonyms_away_mode">
+        <item>away mode</item>
+        <item>leaving home</item>
+    </string-array>
+</resources>

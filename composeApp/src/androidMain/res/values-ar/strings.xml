@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">هوم كور</string>
+    <string name="scene_good_morning">صباح الخير</string>
+    <string name="scene_movie_night">ليلة فيلم</string>
+    <string name="scene_away_mode">وضع الخروج</string>
+    <string name="shortcut_living_light">نور الصالة</string>
+
+    <string-array name="synonyms_good_morning">
+        <item>صباح الخير</item>
+    </string-array>
+    <string-array name="synonyms_movie_night">
+        <item>ليلة فيلم</item>
+        <item>وضع السينما</item>
+    </string-array>
+    <string-array name="synonyms_away_mode">
+        <item>وضع الخروج</item>
+    </string-array>
+</resources>
