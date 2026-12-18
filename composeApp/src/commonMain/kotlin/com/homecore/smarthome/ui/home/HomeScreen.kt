@@ -44,6 +44,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.material.icons.rounded.EnergySavingsLeaf
 import com.homecore.smarthome.model.ConnectionState
 import com.homecore.smarthome.model.RoomId
 import com.homecore.smarthome.presentation.SmartHomeViewModel
@@ -69,6 +72,7 @@ fun HomeScreen(vm: SmartHomeViewModel, arabic: Boolean, expanded: Boolean, voice
     val selected by vm.selectedDevice.collectAsState()
     val pending by vm.pendingDevices.collectAsState()
     val connection by vm.connection.collectAsState()
+    val scenes by vm.scenes.collectAsState()
 
     val activeCount = all.count { it.isOn && it.isControllable }
     val totalWatts = all.sumOf { it.powerWatts ?: 0.0 } + all.count { it.type.name == "LIGHT" && it.isOn } * 9.0 +
@@ -83,61 +87,61 @@ fun HomeScreen(vm: SmartHomeViewModel, arabic: Boolean, expanded: Boolean, voice
             modifier = Modifier.fillMaxSize(),
         ) {
             item(span = { GridItemSpan(maxLineSpan) }) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) {
-                        Text(s.appName, style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
-                        Text(
-                            when (val c = connection) {
-                                is ConnectionState.Connected -> "${s.homePowered} · ${c.source}"
-                                ConnectionState.Connecting -> s.connecting
-                                is ConnectionState.Error -> "${s.offline}: ${c.message}"
-                                ConnectionState.Disconnected -> s.offline
-                            },
-                            style = MaterialTheme.typography.bodySmall,
-                            color = if (connection is ConnectionState.Error) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                        )
-                    }
-                    IconButton(onClick = { vm.refresh() }) { Icon(Icons.Rounded.Refresh, null) }
-                }
-            }
-            item(span = { GridItemSpan(maxLineSpan) }) {
-                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    SummaryTile(Icons.Rounded.ToggleOn, s.activeDevices, "$activeCount / ${all.count { it.isControllable }}", HomeColors.Cyan, Modifier.weight(1f))
-                    SummaryTile(Icons.Rounded.Bolt, s.power, "${formatOne(totalWatts / 1000)} kW", HomeColors.Amber, Modifier.weight(1f))
-                    SummaryTile(
-                        if (connection is ConnectionState.Connected) Icons.Rounded.Cloud else Icons.Rounded.CloudOff,
-                        s.homePowered.substringBefore(' '),
-                        if (connection is ConnectionState.Connected) s.online else s.offline,
-                        if (connection is ConnectionState.Connected) HomeColors.Mint else HomeColors.Coral,
-                        Modifier.weight(1f),
-                    )
-                }
-            }
-            item(span = { GridItemSpan(maxLineSpan) }) {
-                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    RoomId.entries.filter { r -> r != RoomId.OTHER || all.any { it.room == RoomId.OTHER } }.forEach { r ->
-                        FilterChip(
-                            selected = room == r,
-                            onClick = { vm.selectRoom(r) },
-                            label = { Text(if (arabic) r.labelAr else r.labelEn) },
-                            colors = FilterChipDefaults.filterChipColors(
-                                selectedContainerColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.2f),
-                                selectedLabelColor = MaterialTheme.colorScheme.primary,
-                            ),
-                        )
-                    }
-                }
+                HomeHero(
+                    devices = all, arabic = arabic,
+                    statusLine = when (val c = connection) {
+                        is ConnectionState.Connected -> "${s.homePowered} · ${c.source}"
+                        ConnectionState.Connecting -> s.connecting
+                        is ConnectionState.Error -> "${s.offline}: ${c.message}"
+                        ConnectionState.Disconnected -> s.offline
+                    },
+                    statusIsError = connection is ConnectionState.Error || connection == ConnectionState.Disconnected,
+                )
             }
             item(span = { GridItemSpan(maxLineSpan) }) {
                 val energy by vm.energyKwh.collectAsState()
                 var open by remember { mutableStateOf(false) }
-                GlassPanel(Modifier.fillMaxWidth().clip(RoundedCornerShape(24.dp)).clickable { open = !open }) {
-                    Column {
-                        Text(if (arabic) "⚡ الطاقة" else "⚡ Energy", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-                        if (open) EnergyBreakdown(energy, all.associate { it.id to it.displayName(arabic) }, vm.energySince, arabic)
-                        else Text(
-                            formatKwh(energy.values.sum()) + if (arabic) " · اضغط للتفاصيل" else " used · tap for breakdown",
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        SummaryTile(Icons.Rounded.ToggleOn, s.activeDevices, "$activeCount / ${all.count { it.isControllable }}", HomeColors.Cyan, Modifier.weight(1f))
+                        SummaryTile(Icons.Rounded.Bolt, s.power, "${formatOne(totalWatts / 1000)} kW", HomeColors.Amber, Modifier.weight(1f))
+                        SummaryTile(
+                            Icons.Rounded.EnergySavingsLeaf, if (arabic) "اليوم ▾" else "Energy ▾", formatKwh(energy.values.sum()), HomeColors.Mint,
+                            Modifier.weight(1f).clip(RoundedCornerShape(24.dp)).clickable { open = !open },
+                        )
+                    }
+                    AnimatedVisibility(open) {
+                        GlassPanel(Modifier.fillMaxWidth()) {
+                            EnergyBreakdown(energy, all.associate { it.id to it.displayName(arabic) }, vm.energySince, arabic)
+                        }
+                    }
+                }
+            }
+            if (scenes.isNotEmpty()) item(span = { GridItemSpan(maxLineSpan) }) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    SectionLabel(s.oneTapScenes)
+                    QuickScenes(scenes, arabic) { vm.runScene(it.id) }
+                }
+            }
+            item(span = { GridItemSpan(maxLineSpan) }) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        SectionLabel(s.devices, Modifier.weight(1f))
+                        val onHere = visible.filter { it.isOn && it.isControllable }
+                        AnimatedVisibility(onHere.size > 1) {
+                            RoomOffButton(onHere.size, arabic) { onHere.forEach { vm.togglePower(it) } }
+                        }
+                    }
+                    RoomTabs(all, room, arabic) { vm.selectRoom(it) }
+                }
+            }
+            if (visible.isEmpty()) item(span = { GridItemSpan(maxLineSpan) }) {
+                GlassPanel(Modifier.fillMaxWidth(), contentPadding = 28.dp) {
+                    Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("🏠", style = MaterialTheme.typography.displaySmall)
+                        Text(if (arabic) "لا أجهزة هنا بعد" else "Nothing in this room yet", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                        Text(
+                            if (arabic) "أضف جهازاً من تبويب الأجهزة" else "Add one from the Devices tab — it takes seconds",
                             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
@@ -147,6 +151,7 @@ fun HomeScreen(vm: SmartHomeViewModel, arabic: Boolean, expanded: Boolean, voice
                 DeviceCard(
                     device = d, arabic = arabic, selected = selected?.id == d.id, pending = d.id in pending,
                     onClick = { vm.selectDevice(d.id) }, onToggle = { vm.togglePower(d) },
+                    onBrightness = { vm.setBrightness(d, it) },
                     modifier = Modifier.animateItem(),
                 )
             }
@@ -158,6 +163,14 @@ fun HomeScreen(vm: SmartHomeViewModel, arabic: Boolean, expanded: Boolean, voice
             modifier = Modifier.align(Alignment.BottomEnd).padding(20.dp),
         ) { Icon(if (voiceSupported) Icons.Rounded.Mic else Icons.Rounded.Keyboard, s.commandTitle) }
     }
+}
+
+@Composable
+private fun SectionLabel(text: String, modifier: Modifier = Modifier) {
+    Text(
+        text.uppercase(), modifier = modifier, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold,
+        color = MaterialTheme.colorScheme.onSurfaceVariant, letterSpacing = 1.2.sp,
+    )
 }
 
 @Composable

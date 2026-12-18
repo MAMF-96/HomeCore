@@ -23,6 +23,14 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -43,7 +51,14 @@ fun DeviceCard(
     onClick: () -> Unit,
     onToggle: () -> Unit,
     modifier: Modifier = Modifier,
+    onBrightness: ((Int) -> Unit)? = null,
 ) {
+    // Drag sideways across a light card to dim it, like sliding a finger along a real dimmer.
+    val dimmable = onBrightness != null && device.brightness != null && device.isOnline
+    var dragLevel by remember { mutableStateOf<Float?>(null) }
+    var width by remember { mutableStateOf(1) }
+    val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+    val shownBrightness = dragLevel?.toInt() ?: device.brightness?.takeIf { device.isOn }
     val s = LocalStrings.current
     val accent = device.accent()
     val active = device.isOn || !device.isControllable
@@ -52,7 +67,22 @@ fun DeviceCard(
     val scale by animateFloatAsState(if (selected) 1.02f else 1f)
 
     GlassPanel(
-        modifier = modifier.scale(scale).clip(RoundedCornerShape(24.dp)).clickable(onClick = onClick).heightIn(min = 148.dp),
+        modifier = modifier.scale(scale).clip(RoundedCornerShape(24.dp))
+            .onSizeChanged { width = it.width.coerceAtLeast(1) }
+            .then(
+                if (dimmable) Modifier.pointerInput(device.id) {
+                    detectHorizontalDragGestures(
+                        onDragStart = { dragLevel = (if (device.isOn) device.brightness ?: 0 else 0).toFloat() },
+                        onDragEnd = { dragLevel?.let { onBrightness!!(it.toInt()) }; dragLevel = null },
+                        onDragCancel = { dragLevel = null },
+                    ) { change, dx ->
+                        change.consume()
+                        val delta = (if (rtl) -dx else dx) / width * 100f
+                        dragLevel = ((dragLevel ?: 0f) + delta).coerceIn(0f, 100f)
+                    }
+                } else Modifier,
+            )
+            .clickable(onClick = onClick).heightIn(min = 148.dp),
         tint = if (device.isOn && device.isControllable) accent else null,
         strong = selected,
     ) {
@@ -78,7 +108,10 @@ fun DeviceCard(
                 color = if (active) accent else MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,
             )
-            device.brightness?.takeIf { device.isOn }?.let { b ->
+            if (dragLevel != null) Text(
+                "${dragLevel!!.toInt()}%", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold, color = accent,
+            )
+            shownBrightness?.let { b ->
                 Box(Modifier.fillMaxWidth().height(4.dp).clip(CircleShape).background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f))) {
                     Box(Modifier.fillMaxWidth(b / 100f).height(4.dp).clip(CircleShape).background(accent))
                 }

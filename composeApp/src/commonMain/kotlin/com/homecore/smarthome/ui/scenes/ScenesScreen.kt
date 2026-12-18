@@ -1,5 +1,7 @@
 package com.homecore.smarthome.ui.scenes
 
+import com.homecore.smarthome.ui.components.visual
+
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -114,13 +116,7 @@ fun ScenesScreen(vm: SmartHomeViewModel, arabic: Boolean, expanded: Boolean) {
 
 @Composable
 private fun SceneCard(scene: SmartScene, arabic: Boolean, runLabel: String, onRun: () -> Unit) {
-    val (icon, color) = when (scene.icon) {
-        "sunny" -> Icons.Rounded.WbSunny to HomeColors.Amber
-        "movie" -> Icons.Rounded.Movie to HomeColors.Violet
-        "away" -> Icons.AutoMirrored.Rounded.DirectionsWalk to HomeColors.Mint
-        "script" -> Icons.Rounded.Code to HomeColors.Coral
-        else -> Icons.Rounded.Bedtime to HomeColors.Ice
-    }
+    val (icon, color) = scene.visual()
     GlassPanel(Modifier.clip(RoundedCornerShape(24.dp)).clickable(onClick = onRun), tint = color) {
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Box(Modifier.size(44.dp).clip(CircleShape).background(color.copy(alpha = 0.25f)), contentAlignment = Alignment.Center) {

@@ -5,6 +5,11 @@ import androidx.compose.material.icons.rounded.AcUnit
 import androidx.compose.material.icons.rounded.Lightbulb
 import androidx.compose.material.icons.rounded.Power
 import androidx.compose.material.icons.rounded.Sensors
+import androidx.compose.material.icons.rounded.WbSunny
+import androidx.compose.material.icons.rounded.Movie
+import androidx.compose.material.icons.rounded.Code
+import androidx.compose.material.icons.rounded.Bedtime
+import androidx.compose.material.icons.automirrored.rounded.DirectionsWalk
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import com.homecore.smarthome.model.AcMode
@@ -53,4 +58,13 @@ fun Color.toHex(): String {
 fun kelvinColor(k: Int): Color {
     val t = ((k - 2700f) / (6500f - 2700f)).coerceIn(0f, 1f)
     return Color(1f, 0.71f + 0.27f * t, 0.42f + 0.56f * t)
+}
+
+/** Shared icon + colour for a scene, so Home and Scenes speak the same visual language. */
+fun com.homecore.smarthome.model.SmartScene.visual(): Pair<ImageVector, Color> = when (icon) {
+    "sunny" -> Icons.Rounded.WbSunny to HomeColors.Amber
+    "movie" -> Icons.Rounded.Movie to HomeColors.Violet
+    "away" -> Icons.AutoMirrored.Rounded.DirectionsWalk to HomeColors.Mint
+    "script" -> Icons.Rounded.Code to HomeColors.Coral
+    else -> Icons.Rounded.Bedtime to HomeColors.Ice
 }
