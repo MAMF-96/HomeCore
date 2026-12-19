@@ -239,7 +239,7 @@ class MockSmartHomeRepository(
             val next = if (isOn && acMode != com.homecore.smarthome.model.AcMode.FAN) ambient + (target - ambient) * 0.08 else ambient + random.nextDouble(-0.05, 0.1)
             copy(ambientTempC = next.round1())
         }
-        DeviceType.LIGHT -> this
+        DeviceType.LIGHT, DeviceType.CAMERA -> this
     }
 
     private fun SmartDevice.withSimulatedPower(jitter: Boolean = false): SmartDevice {

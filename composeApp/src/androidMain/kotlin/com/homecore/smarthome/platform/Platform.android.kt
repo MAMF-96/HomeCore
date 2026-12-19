@@ -17,3 +17,7 @@ actual fun localIpv4(): String? = runCatching {
         .sortedBy { if (it.startsWith("192.168.")) 0 else if (it.startsWith("10.")) 1 else 2 }
         .firstOrNull()
 }.getOrNull()
+
+private val secureRandom by lazy { java.security.SecureRandom() }
+
+actual fun secureRandomBytes(n: Int): ByteArray = ByteArray(n).also { secureRandom.nextBytes(it) }

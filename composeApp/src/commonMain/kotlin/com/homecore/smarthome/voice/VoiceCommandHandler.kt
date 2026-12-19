@@ -118,7 +118,7 @@ class VoiceCommandHandler {
                     else DeviceCommand(d.id, isOn = power ?: true, targetTempC = temp, acMode = acMode)
                 }
                 DeviceType.SWITCH -> power?.let { DeviceCommand(d.id, isOn = it) }
-                DeviceType.SENSOR -> null
+                DeviceType.SENSOR, DeviceType.CAMERA -> null
             }
         }
         if (commands.isEmpty()) return VoiceIntent.Unknown("no action")

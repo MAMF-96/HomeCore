@@ -6,6 +6,8 @@ import com.homecore.smarthome.debug.LogChannel
 import com.homecore.smarthome.debug.LogDirection
 import com.homecore.smarthome.integration.Integration
 import com.homecore.smarthome.integration.LanScanner
+import com.homecore.smarthome.integration.camera.CameraIntegration
+import com.homecore.smarthome.integration.camera.runCatchingCancellable
 import com.homecore.smarthome.integration.http.EspHomeIntegration
 import com.homecore.smarthome.integration.http.ShellyIntegration
 import com.homecore.smarthome.integration.http.TasmotaHttpIntegration
@@ -16,6 +18,7 @@ import com.homecore.smarthome.model.ConnectionState
 import com.homecore.smarthome.model.DeviceCommand
 import com.homecore.smarthome.model.DeviceOverride
 import com.homecore.smarthome.model.DiscoveredDevice
+import com.homecore.smarthome.model.DEFAULT_ONVIF_PATH
 import com.homecore.smarthome.model.IntegrationConfig
 import com.homecore.smarthome.model.IntegrationHealth
 import com.homecore.smarthome.model.IntegrationKind
@@ -149,6 +152,7 @@ class LocalHubRepository(
         IntegrationKind.SHELLY -> ShellyIntegration(c, logger, http)
         IntegrationKind.TASMOTA -> TasmotaHttpIntegration(c, logger, http)
         IntegrationKind.ESPHOME -> EspHomeIntegration(c, logger, http)
+        IntegrationKind.CAMERA -> CameraIntegration(c, logger, http)
     }
 
     private fun startIntegration(c: IntegrationConfig, hs: CoroutineScope) {
@@ -233,13 +237,19 @@ class LocalHubRepository(
         logger.log(LogChannel.SYSTEM, LogDirection.OUT, "LAN scan ${subnets.joinToString { "$it.0/24" }}", source = source)
         return LanScanner(http).scan(subnets).let { f ->
             f.onEach { logger.log(LogChannel.SYSTEM, LogDirection.IN, "Found ${it.name} @ ${it.address.substringAfter("://")}", source = source) }
-        }.let { f -> kotlinx.coroutines.flow.flow { f.collect { d -> if (LanScanner.parseAddress(d.address)?.second !in configured) emit(d) } } }
+        }.let { f -> kotlinx.coroutines.flow.flow { f.collect { d -> if (LanScanner.parseAddress(d.address)?.second?.let { LanScanner.parseTarget(it).host } !in configured) emit(d) } } }
     }
 
-    override suspend fun pair(device: DiscoveredDevice, room: RoomId): Result<SmartDevice> = runCatching {
-        val (kind, host) = LanScanner.parseAddress(device.address) ?: throw CommandFailedException("Unsupported device")
-        val cfg = addIntegration(IntegrationConfig(id = "", kind = kind, name = device.name.substringAfter("· ").ifBlank { kind.label }, host = host))
-        val first = withTimeoutOrNull(10_000) {
+    override suspend fun pair(device: DiscoveredDevice, room: RoomId): Result<SmartDevice> = runCatchingCancellable {
+        val (kind, target) = LanScanner.parseAddress(device.address) ?: throw CommandFailedException("Unsupported device")
+        // Cameras found by ONVIF WS-Discovery may live on a non-80 port / non-standard path: `camera://ip:port/path`.
+        val t = LanScanner.parseTarget(target)
+        val host = t.host
+        val cfg = addIntegration(IntegrationConfig(
+            id = "", kind = kind, name = device.name.substringAfter("· ").ifBlank { kind.label }, host = host,
+            port = t.port ?: kind.defaultPort, onvifPath = t.path ?: DEFAULT_ONVIF_PATH,
+        ))
+        val first = withTimeoutOrNull(if (kind == IntegrationKind.CAMERA) 20_000 else 10_000) {
             rawDevices.first { list -> list.any { it.id.startsWith(cfg.id + ":") } }
         }?.filter { it.id.startsWith(cfg.id + ":") }
             ?: throw CommandFailedException("${kind.label} @ $host added, but no devices answered yet")

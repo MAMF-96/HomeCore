@@ -100,6 +100,7 @@ fun App(container: AppContainer) {
             LocalLayoutDirection provides if (arabic) LayoutDirection.Rtl else LayoutDirection.Ltr,
             LocalGlass provides glassStyle(dark),
             LocalContentColor provides MaterialTheme.colorScheme.onBackground,
+            com.homecore.smarthome.ui.camera.LocalCameraHttpClient provides container.lanHttpClient,
         ) {
             AmbientBackground {
                 BoxWithConstraints(

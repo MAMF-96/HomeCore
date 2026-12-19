@@ -1,5 +1,6 @@
-"""Simulated LAN: Zigbee2MQTT bridge, HA-discovery plug, Tasmota (MQTT), Shelly Gen2, Tasmota HTTP, ESPHome web_server."""
-import json, threading, time, sys
+"""Simulated LAN: Zigbee2MQTT bridge, HA-discovery plug, Tasmota (MQTT), Shelly Gen2, Tasmota HTTP, ESPHome web_server,
+and an ONVIF / MJPEG / snapshot IP camera on :8084 (user admin / password cam123 for ONVIF WS-Security)."""
+import json, threading, time, sys, io, base64, hashlib, re, datetime, os
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs
 import paho.mqtt.client as mqtt
@@ -131,7 +132,129 @@ class EspHome(BaseHTTPRequestHandler):
                 except Exception: pass
         self.send_response(200); self.send_header("Content-Length", "0"); self.end_headers()
 
-for port, h in ((8081, Shelly), (8082, Tasmota), (8083, EspHome)):
+
+# ---- IP camera on :8084: /snapshot.jpg, /video (MJPEG), /onvif/device_service (ONVIF SOAP, WS-Security digest-checked),
+# /digest/snapshot.jpg + /digest/video (HTTP Digest auth), /redirect/snapshot.jpg (302)
+CAM_USER, CAM_PASS = "admin", "cam123"
+# 8x8 grey baseline JPEG fallback when Pillow is missing.
+TINY_JPEG = base64.b64decode(
+    "/9j/4AAQSkZJRgABAQEASABIAAD/2wBDAP//////////////////////////////////////////////////////////////////////////////////////"
+    "2wBDAf//////////////////////////////////////////////////////////////////////////////////////wAARCAAIAAgDASIAAhEBAxEB/8QAFQAB"
+    "AQAAAAAAAAAAAAAAAAAAAAP/xAAUEAEAAAAAAAAAAAAAAAAAAAAA/8QAFAEBAAAAAAAAAAAAAAAAAAAAAP/EABQRAQAAAAAAAAAAAAAAAAAAAAD/2gAMAwEAAhEDEQA/AKAA/9k=")
+try:
+    from PIL import Image, ImageDraw
+    def jpeg(n):
+        img = Image.new("RGB", (320, 180), (20 + (n * 7) % 200, 40, 90))
+        d = ImageDraw.Draw(img); d.rectangle([10 + (n * 9) % 260, 60, 60 + (n * 9) % 260, 120], fill=(255, 200, 40))
+        d.text((10, 10), "HomeCore cam #%d %s" % (n, time.strftime("%H:%M:%S")), fill=(255, 255, 255))
+        b = io.BytesIO(); img.save(b, "JPEG", quality=70); return b.getvalue()
+except Exception:
+    def jpeg(n): return TINY_JPEG
+
+ONVIF_NS = 'xmlns:s="http://www.w3.org/2003/05/soap-envelope" xmlns:tds="http://www.onvif.org/ver10/device/wsdl" xmlns:trt="http://www.onvif.org/ver10/media/wsdl" xmlns:tt="http://www.onvif.org/ver10/schema"'
+def soap(body): return ('<?xml version="1.0" encoding="UTF-8"?><s:Envelope %s><s:Body>%s</s:Body></s:Envelope>' % (ONVIF_NS, body)).encode()
+def fault(reason): return soap('<s:Fault><s:Code><s:Value>s:Sender</s:Value><s:Subcode><s:Value>ter:NotAuthorized</s:Value></s:Subcode></s:Code><s:Reason><s:Text xml:lang="en">%s</s:Text></s:Reason></s:Fault>' % reason)
+
+def digest_ok(body):
+    def tag(name):
+        m = re.search(r"<(?:\w+:)?%s[^>]*>([^<]*)</(?:\w+:)?%s>" % (name, name), body); return m.group(1) if m else None
+    user, pw, nonce, created = tag("Username"), tag("Password"), tag("Nonce"), tag("Created")
+    if None in (user, pw, nonce, created): return False
+    expect = base64.b64encode(hashlib.sha1(base64.b64decode(nonce) + created.encode() + CAM_PASS.encode()).digest()).decode()
+    return user == CAM_USER and pw == expect
+
+DIGEST_REALM = "homecore-cam"
+DIGEST_NONCES = set()
+
+def md5(t): return hashlib.md5(t.encode()).hexdigest()
+
+def digest_header_ok(header, method):
+    """RFC 2617 check (MD5, qop=auth) of an `Authorization: Digest ...` header against admin/cam123."""
+    if not header or not header.lower().startswith("digest "): return False
+    p = {k.lower(): (q if q else v) for k, q, v in re.findall(r'(\w+)=(?:"([^"]*)"|([^\s,]*))', header[7:])}
+    if p.get("username") != CAM_USER or p.get("realm") != DIGEST_REALM or p.get("nonce") not in DIGEST_NONCES or p.get("qop") != "auth": return False
+    ha1 = md5("%s:%s:%s" % (CAM_USER, DIGEST_REALM, CAM_PASS)); ha2 = md5("%s:%s" % (method, p.get("uri", "")))
+    return p.get("response") == md5("%s:%s:%s:%s:auth:%s" % (ha1, p["nonce"], p.get("nc"), p.get("cnonce"), ha2))
+
+class Camera(BaseHTTPRequestHandler):
+    def log_message(self, *a): pass
+    def digest_gate(self):
+        """True when the request carries valid Digest credentials; otherwise answers 401 + challenge (Basic is rejected)."""
+        if digest_header_ok(self.headers.get("Authorization"), "GET"): return True
+        nonce = os.urandom(12).hex(); DIGEST_NONCES.add(nonce)
+        self.send_response(401)
+        self.send_header("WWW-Authenticate", 'Digest realm="%s", qop="auth", nonce="%s", opaque="homecore", algorithm=MD5' % (DIGEST_REALM, nonce))
+        self.send_header("Content-Length", "0"); self.end_headers()
+        return False
+    def send(self, code, ctype, b):
+        self.send_response(code); self.send_header("Content-Type", ctype); self.send_header("Content-Length", str(len(b))); self.end_headers(); self.wfile.write(b)
+    def do_GET(self):
+        if self.path == "/redirect/snapshot.jpg":
+            self.send_response(302); self.send_header("Location", "/snapshot.jpg"); self.send_header("Content-Length", "0"); self.end_headers(); return
+        if self.path.startswith("/digest/") and not self.digest_gate(): return
+        if self.path in ("/snapshot.jpg", "/digest/snapshot.jpg"): return self.send(200, "image/jpeg", jpeg(int(time.time())))
+        if self.path in ("/video", "/digest/video"):
+            self.send_response(200); self.send_header("Content-Type", "multipart/x-mixed-replace; boundary=frame"); self.end_headers()
+            n = 0
+            try:
+                while True:
+                    f = jpeg(n); n += 1
+                    self.wfile.write(b"--frame\r\nContent-Type: image/jpeg\r\nContent-Length: %d\r\n\r\n" % len(f) + f + b"\r\n"); self.wfile.flush()
+                    time.sleep(0.2)
+            except Exception: return
+        self.send(404, "text/plain", b"not found")
+    def do_POST(self):
+        body = self.rfile.read(int(self.headers.get("Content-Length", 0))).decode("utf-8", "replace")
+        if self.path != "/onvif/device_service": return self.send(404, "text/plain", b"")
+        op = re.search(r"<(?:\w+:)?(Get\w+)[\s/>]", body.split("Body", 1)[-1])
+        op = op.group(1) if op else "?"
+        print("CAMERA ONVIF <-", op, flush=True)
+        x = "application/soap+xml; charset=utf-8"
+        if op == "GetSystemDateAndTime":
+            t = datetime.datetime.now(datetime.timezone.utc)
+            return self.send(200, x, soap("<tds:GetSystemDateAndTimeResponse><tds:SystemDateAndTime><tt:DateTimeType>NTP</tt:DateTimeType><tt:UTCDateTime>"
+                "<tt:Time><tt:Hour>%d</tt:Hour><tt:Minute>%d</tt:Minute><tt:Second>%d</tt:Second></tt:Time><tt:Date><tt:Year>%d</tt:Year><tt:Month>%d</tt:Month><tt:Day>%d</tt:Day></tt:Date>"
+                "</tt:UTCDateTime></tds:SystemDateAndTime></tds:GetSystemDateAndTimeResponse>" % (t.hour, t.minute, t.second, t.year, t.month, t.day)))
+        if not digest_ok(body): return self.send(400, x, fault("Sender not Authorized"))
+        if op == "GetCapabilities":
+            return self.send(200, x, soap("<tds:GetCapabilitiesResponse><tds:Capabilities><tt:Media><tt:XAddr>http://127.0.0.1:8084/onvif/device_service</tt:XAddr></tt:Media></tds:Capabilities></tds:GetCapabilitiesResponse>"))
+        if op == "GetProfiles":
+            return self.send(200, x, soap('<trt:GetProfilesResponse><trt:Profiles token="main" fixed="true"><tt:Name>MainStream</tt:Name>'
+                '<tt:VideoEncoderConfiguration token="v0"><tt:Encoding>H264</tt:Encoding><tt:Resolution><tt:Width>1920</tt:Width><tt:Height>1080</tt:Height></tt:Resolution></tt:VideoEncoderConfiguration>'
+                '<tt:AudioEncoderConfiguration token="a0"><tt:Encoding>G711</tt:Encoding></tt:AudioEncoderConfiguration></trt:Profiles>'
+                '<trt:Profiles token="sub"><tt:Name>SubStream</tt:Name><tt:VideoEncoderConfiguration token="v1"><tt:Encoding>H264</tt:Encoding><tt:Resolution><tt:Width>640</tt:Width><tt:Height>360</tt:Height></tt:Resolution></tt:VideoEncoderConfiguration></trt:Profiles>'
+                '</trt:GetProfilesResponse>'))
+        if op == "GetStreamUri":
+            return self.send(200, x, soap("<trt:GetStreamUriResponse><trt:MediaUri><tt:Uri>rtsp://127.0.0.1:8554/live?profile=main&amp;x=1</tt:Uri></trt:MediaUri></trt:GetStreamUriResponse>"))
+        if op == "GetSnapshotUri":
+            return self.send(200, x, soap("<trt:GetSnapshotUriResponse><trt:MediaUri><tt:Uri>http://127.0.0.1:8084/snapshot.jpg</tt:Uri></trt:MediaUri></trt:GetSnapshotUriResponse>"))
+        self.send(400, x, fault("Unsupported " + op))
+
+for port, h in ((8081, Shelly), (8082, Tasmota), (8083, EspHome), (8084, Camera)):
     threading.Thread(target=ThreadingHTTPServer(("127.0.0.1", port), h).serve_forever, daemon=True).start()
+# ---- ONVIF WS-Discovery responder (multicast 239.255.255.250:3702) advertising the camera above
+import socket, struct
+def ws_discovery():
+    try:
+        sk = socket.socket(socket.AF_INET, socket.SOCK_DGRAM, socket.IPPROTO_UDP)
+        sk.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        sk.bind(("", 3702))
+        for iface in ("127.0.0.1", "0.0.0.0"):
+            try: sk.setsockopt(socket.IPPROTO_IP, socket.IP_ADD_MEMBERSHIP, struct.pack("4s4s", socket.inet_aton("239.255.255.250"), socket.inet_aton(iface)))
+            except OSError: pass
+    except OSError as e:
+        print("ws-discovery disabled:", e, flush=True); return
+    while True:
+        data, addr = sk.recvfrom(65535)
+        if b"Probe" not in data or b"ProbeMatches" in data: continue
+        rel = re.search(rb"MessageID>([^<]+)<", data); rel = rel.group(1).decode() if rel else ""
+        print("WS-DISCOVERY <- probe from", addr, flush=True)
+        reply = ('<?xml version="1.0" encoding="UTF-8"?><s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope" xmlns:a="http://schemas.xmlsoap.org/ws/2004/08/addressing" xmlns:d="http://schemas.xmlsoap.org/ws/2005/04/discovery">'
+                 '<s:Header><a:RelatesTo>%s</a:RelatesTo><a:Action>http://schemas.xmlsoap.org/ws/2005/04/discovery/ProbeMatches</a:Action></s:Header><s:Body><d:ProbeMatches><d:ProbeMatch>'
+                 '<a:EndpointReference><a:Address>urn:uuid:homecore-fake-cam</a:Address></a:EndpointReference><d:Types>dn:NetworkVideoTransmitter</d:Types>'
+                 '<d:Scopes>onvif://www.onvif.org/name/Sim%%20Camera onvif://www.onvif.org/hardware/FakeCam-1</d:Scopes>'
+                 '<d:XAddrs>http://127.0.0.1:8084/onvif/device_service</d:XAddrs><d:MetadataVersion>1</d:MetadataVersion></d:ProbeMatch></d:ProbeMatches></s:Body></s:Envelope>') % rel
+        sk.sendto(reply.encode(), addr)
+threading.Thread(target=ws_discovery, daemon=True).start()
 print("http sims ready", flush=True)
 while True: time.sleep(3600)

@@ -94,6 +94,7 @@ class HistoryRecorder(
             DeviceType.AC -> d.ambientTempC?.toFloat()
             DeviceType.SWITCH -> d.powerWatts?.toFloat()
             DeviceType.LIGHT -> (if (d.isOn) d.brightness ?: 0 else 0).toFloat()
+            DeviceType.CAMERA -> null
         }
 
         /** Real reading for plugs; nominal estimates for lights / AC when the backend has no meter. */

@@ -56,7 +56,8 @@ class VoiceAssistantAdapter(
             }
             putJsonObject("payload") {
                 putJsonArray("endpoints") {
-                    devices.forEach { d -> add(alexaEndpoint(d)) }
+                    // Cameras need a cloud-reachable stream for Alexa.CameraStreamController: not exposed.
+                    devices.filter { it.type != DeviceType.CAMERA }.forEach { d -> add(alexaEndpoint(d)) }
                     scenes.forEach { s ->
                         addJsonObject {
                             put("endpointId", "scene-${s.id}"); put("manufacturerName", "HomeCore")
@@ -80,7 +81,7 @@ class VoiceAssistantAdapter(
         put("endpointId", d.id); put("manufacturerName", "HomeCore"); put("friendlyName", d.name)
         put("description", "${d.type.name.lowercase()} · ${d.room.labelEn}")
         putJsonArray("displayCategories") {
-            add(when (d.type) { DeviceType.LIGHT -> "LIGHT"; DeviceType.SWITCH -> "SMARTPLUG"; DeviceType.AC -> "THERMOSTAT"; DeviceType.SENSOR -> "TEMPERATURE_SENSOR" })
+            add(when (d.type) { DeviceType.LIGHT -> "LIGHT"; DeviceType.SWITCH -> "SMARTPLUG"; DeviceType.AC -> "THERMOSTAT"; DeviceType.SENSOR -> "TEMPERATURE_SENSOR"; DeviceType.CAMERA -> "CAMERA" })
         }
         putJsonArray("capabilities") {
             add(alexaInterface())
@@ -103,6 +104,7 @@ class VoiceAssistantAdapter(
                     add(alexaCapability("Alexa.TemperatureSensor", "temperature"))
                 }
                 DeviceType.SENSOR -> add(alexaCapability("Alexa.TemperatureSensor", "temperature"))
+                DeviceType.CAMERA -> {}
             }
         }
     }
@@ -264,7 +266,8 @@ class VoiceAssistantAdapter(
         putJsonObject("payload") {
             put("agentUserId", agentUserId)
             putJsonArray("devices") {
-                devices.forEach { d ->
+                // Google's CameraStream trait needs a cloud-reachable stream: cameras stay local-only.
+                devices.filter { it.type != DeviceType.CAMERA }.forEach { d ->
                     addJsonObject {
                         put("id", d.id)
                         put("type", when (d.type) {
@@ -272,6 +275,7 @@ class VoiceAssistantAdapter(
                             DeviceType.SWITCH -> "action.devices.types.OUTLET"
                             DeviceType.AC -> "action.devices.types.AC_UNIT"
                             DeviceType.SENSOR -> "action.devices.types.SENSOR"
+                            DeviceType.CAMERA -> "action.devices.types.CAMERA"
                         })
                         putJsonArray("traits") {
                             when (d.type) {
@@ -279,6 +283,7 @@ class VoiceAssistantAdapter(
                                 DeviceType.LIGHT -> { add("action.devices.traits.OnOff"); add("action.devices.traits.Brightness"); add("action.devices.traits.ColorSetting") }
                                 DeviceType.AC -> { add("action.devices.traits.OnOff"); add("action.devices.traits.TemperatureSetting") }
                                 DeviceType.SENSOR -> { add("action.devices.traits.TemperatureControl"); add("action.devices.traits.HumiditySetting") }
+                                DeviceType.CAMERA -> {}
                             }
                         }
                         putJsonObject("name") {
@@ -300,7 +305,7 @@ class VoiceAssistantAdapter(
                                     put("queryOnlyHumiditySetting", true)
                                     putJsonObject("temperatureRange") { put("minThresholdCelsius", -20); put("maxThresholdCelsius", 60) }
                                 }
-                                DeviceType.SWITCH -> {}
+                                DeviceType.SWITCH, DeviceType.CAMERA -> {}
                             }
                         }
                         putJsonObject("deviceInfo") { put("manufacturer", "HomeCore"); put("model", d.type.name.lowercase()); put("swVersion", "1.0.0") }

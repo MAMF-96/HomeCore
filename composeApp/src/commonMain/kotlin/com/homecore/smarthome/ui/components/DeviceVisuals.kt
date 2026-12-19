@@ -6,6 +6,7 @@ import androidx.compose.material.icons.rounded.Lightbulb
 import androidx.compose.material.icons.rounded.Power
 import androidx.compose.material.icons.rounded.Sensors
 import androidx.compose.material.icons.rounded.WbSunny
+import androidx.compose.material.icons.rounded.Videocam
 import androidx.compose.material.icons.rounded.Movie
 import androidx.compose.material.icons.rounded.Code
 import androidx.compose.material.icons.rounded.Bedtime
@@ -23,6 +24,7 @@ fun DeviceType.icon(): ImageVector = when (this) {
     DeviceType.LIGHT -> Icons.Rounded.Lightbulb
     DeviceType.AC -> Icons.Rounded.AcUnit
     DeviceType.SENSOR -> Icons.Rounded.Sensors
+    DeviceType.CAMERA -> Icons.Rounded.Videocam
 }
 
 fun SmartDevice.accent(): Color = when (type) {
@@ -30,6 +32,7 @@ fun SmartDevice.accent(): Color = when (type) {
     DeviceType.AC -> when (acMode) { AcMode.HEAT -> HomeColors.Coral; AcMode.FAN -> HomeColors.Mint; else -> HomeColors.Ice }
     DeviceType.SWITCH -> HomeColors.Mint
     DeviceType.SENSOR -> HomeColors.Violet
+    DeviceType.CAMERA -> HomeColors.Coral
 }
 
 fun SmartDevice.statusLine(s: Strings): String = when (type) {
@@ -37,6 +40,7 @@ fun SmartDevice.statusLine(s: Strings): String = when (type) {
     DeviceType.LIGHT -> if (isOn) listOfNotNull(brightness?.let { "$it%" }, colorTempKelvin?.let { "${it}K" }).joinToString(" · ").ifEmpty { s.on } else s.off
     DeviceType.AC -> if (isOn) "${targetTempC}° · ${acMode?.name?.lowercase()}" else "${s.off} · ${ambientTempC}°"
     DeviceType.SENSOR -> listOfNotNull(temperatureC?.let { "$it°" }, humidityPercent?.let { "$it%" }).joinToString(" · ").ifEmpty { "—" }
+    DeviceType.CAMERA -> listOfNotNull(streamKind?.name, if (hasAudio == true) "🎤" else null).joinToString(" · ").ifEmpty { "—" }
 }
 
 fun formatOne(v: Double): String {

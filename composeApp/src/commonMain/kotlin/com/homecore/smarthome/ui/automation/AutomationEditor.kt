@@ -59,6 +59,7 @@ private fun SmartDevice.metrics(): List<Metric> = when (type) {
     DeviceType.AC -> listOf(Metric.TEMPERATURE, Metric.TARGET_TEMP)
     DeviceType.SWITCH -> listOf(Metric.POWER)
     DeviceType.LIGHT -> listOf(Metric.BRIGHTNESS)
+    DeviceType.CAMERA -> emptyList()
 }
 
 /**

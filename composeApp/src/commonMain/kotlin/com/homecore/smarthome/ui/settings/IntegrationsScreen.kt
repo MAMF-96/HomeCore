@@ -27,6 +27,11 @@ import androidx.compose.material.icons.rounded.Hub
 import androidx.compose.material.icons.rounded.Memory
 import androidx.compose.material.icons.rounded.Radar
 import androidx.compose.material.icons.rounded.SettingsInputAntenna
+import androidx.compose.material.icons.rounded.Videocam
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
+import com.homecore.smarthome.model.CameraProtocol
 import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -64,6 +69,7 @@ fun IntegrationKind.color(): Color = when (this) {
     IntegrationKind.SHELLY -> HomeColors.Cyan
     IntegrationKind.TASMOTA -> HomeColors.Amber
     IntegrationKind.ESPHOME -> HomeColors.Mint
+    IntegrationKind.CAMERA -> HomeColors.Coral
 }
 
 private fun IntegrationKind.icon() = when (this) {
@@ -71,6 +77,7 @@ private fun IntegrationKind.icon() = when (this) {
     IntegrationKind.SHELLY -> Icons.Rounded.Bolt
     IntegrationKind.TASMOTA -> Icons.Rounded.SettingsInputAntenna
     IntegrationKind.ESPHOME -> Icons.Rounded.Memory
+    IntegrationKind.CAMERA -> Icons.Rounded.Videocam
 }
 
 /** Manage the ecosystems the standalone Local Hub talks to: add, pause, remove — with live health. */
@@ -104,7 +111,7 @@ fun IntegrationsScreen(vm: SmartHomeViewModel, arabic: Boolean, onBack: () -> Un
                     Column(Modifier.weight(1f)) {
                         Text(if (arabic) "ابحث في شبكتي" else "Scan my network", fontWeight = FontWeight.SemiBold)
                         Text(
-                            if (arabic) "يعثر تلقائياً على Shelly وTasmota وESPHome ووسطاء MQTT" else "Auto-finds Shelly, Tasmota, ESPHome & MQTT brokers",
+                            if (arabic) "يعثر تلقائياً على Shelly وTasmota وESPHome ووسطاء MQTT وكاميرات IP" else "Auto-finds Shelly, Tasmota, ESPHome, MQTT brokers & IP cameras",
                             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
@@ -129,7 +136,7 @@ fun IntegrationsScreen(vm: SmartHomeViewModel, arabic: Boolean, onBack: () -> Un
                         KindBadge(k)
                         Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
                             Text(if (arabic) k.labelAr else k.label, fontWeight = FontWeight.SemiBold)
-                            Text(k.blurb, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text(if (arabic && k == IntegrationKind.CAMERA) "كاميرات Wi-Fi تدعم ONVIF أو RTSP أو MJPEG أو اللقطات" else k.blurb, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                         Icon(Icons.Rounded.Add, null, tint = k.color())
                     }
@@ -191,6 +198,9 @@ private fun IntegrationDialog(initial: IntegrationConfig, arabic: Boolean, onSav
     var pass by remember { mutableStateOf(initial.password) }
     var dp by remember { mutableStateOf(initial.discoveryPrefix) }
     var z2m by remember { mutableStateOf(initial.zigbee2mqttPrefix) }
+    var camProto by remember { mutableStateOf(initial.cameraProtocol) }
+    var streamPath by remember { mutableStateOf(initial.streamPath) }
+    var snapPath by remember { mutableStateOf(initial.snapshotPath) }
     val k = initial.kind
     Dialog(onDismissRequest = onDismiss) {
         GlassPanel(Modifier.widthIn(max = 480.dp).fillMaxWidth(), strong = true, opaque = true, contentPadding = 20.dp) {
@@ -205,6 +215,8 @@ private fun IntegrationDialog(initial: IntegrationConfig, arabic: Boolean, onSav
                         IntegrationKind.SHELLY -> if (arabic) "أدخل عنوان IP لجهاز Shelly." else "Enter the Shelly's IP address. Gen1 and Gen2+ are both supported."
                         IntegrationKind.TASMOTA -> if (arabic) "أدخل عنوان IP لجهاز Tasmota." else "Enter the Tasmota device's IP address."
                         IntegrationKind.ESPHOME -> if (arabic) "يتطلب تفعيل web_server في ESPHome." else "Requires `web_server:` in the node's ESPHome YAML."
+                        IntegrationKind.CAMERA -> if (arabic) "أدخل عنوان IP للكاميرا. «تلقائي» يجرّب ONVIF ثم مسارات MJPEG واللقطات الشائعة ثم RTSP. اسم المستخدم وكلمة المرور هما حساب الكاميرا (ONVIF/RTSP)."
+                            else "Enter the camera's IP. Auto tries ONVIF, then common MJPEG & snapshot paths, then RTSP. Username/password are the camera's own (ONVIF/RTSP) account."
                     },
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -220,6 +232,7 @@ private fun IntegrationDialog(initial: IntegrationConfig, arabic: Boolean, onSav
                     OutlinedTextField(pass, { pass = it }, label = { Text(if (arabic) "كلمة المرور" else "Password") }, singleLine = true,
                         visualTransformation = PasswordVisualTransformation(), modifier = Modifier.weight(1f))
                 }
+                if (k == IntegrationKind.CAMERA) CameraFields(arabic, camProto, { camProto = it }, streamPath, { streamPath = it }, snapPath, { snapPath = it })
                 if (k == IntegrationKind.MQTT) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(dp, { dp = it.trim() }, label = { Text("Discovery prefix") }, singleLine = true, modifier = Modifier.weight(1f))
                     OutlinedTextField(z2m, { z2m = it.trim() }, label = { Text("Zigbee2MQTT topic") }, singleLine = true, modifier = Modifier.weight(1f))
@@ -230,10 +243,55 @@ private fun IntegrationDialog(initial: IntegrationConfig, arabic: Boolean, onSav
                         onSave(initial.copy(
                             name = name.ifBlank { k.label }, host = host, port = port.toIntOrNull() ?: k.defaultPort,
                             username = user, password = pass, discoveryPrefix = dp.ifBlank { "homeassistant" }, zigbee2mqttPrefix = z2m.ifBlank { "zigbee2mqtt" },
+                            cameraProtocol = camProto, streamPath = streamPath.trim(), snapshotPath = snapPath.trim(),
                         ))
                     }) { Text(if (arabic) "حفظ والاتصال" else "Save & connect") }
                 }
             }
         }
     }
+}
+
+@Composable
+private fun CameraFields(
+    arabic: Boolean,
+    protocol: CameraProtocol, onProtocol: (CameraProtocol) -> Unit,
+    streamPath: String, onStreamPath: (String) -> Unit,
+    snapshotPath: String, onSnapshotPath: (String) -> Unit,
+) {
+    Text(if (arabic) "البروتوكول" else "Protocol", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+        CameraProtocol.entries.forEachIndexed { i, p ->
+            SegmentedButton(
+                selected = p == protocol, onClick = { onProtocol(p) },
+                shape = SegmentedButtonDefaults.itemShape(i, CameraProtocol.entries.size),
+                icon = {},
+            ) { Text(if (arabic && p == CameraProtocol.AUTO) "تلقائي" else if (p == CameraProtocol.SNAPSHOT) (if (arabic) "لقطة" else "Snap") else p.label, maxLines = 1, style = MaterialTheme.typography.labelSmall) }
+        }
+    }
+    Text(
+        when (protocol) {
+            CameraProtocol.AUTO -> if (arabic) "الأسهل: يكتشف الإعداد بنفسه." else "Easiest: figures the camera out by itself."
+            CameraProtocol.MJPEG -> if (arabic) "بث JPEG متتابع عبر HTTP — يعمل على كل المنصات (ESP32-CAM، تطبيق IP Webcam…)." else "HTTP motion-JPEG — plays on every platform (ESP32-CAM, IP Webcam app…)."
+            CameraProtocol.SNAPSHOT -> if (arabic) "صورة ثابتة كل ثانية — الأخف على الشبكة." else "A still every second — lightest on the network."
+            CameraProtocol.RTSP -> if (arabic) "فيديو وصوت كاملان؛ العرض المباشر على أندرويد، ولقطات في غيره." else "Full video + audio; live on Android, snapshots elsewhere."
+            CameraProtocol.ONVIF -> if (arabic) "يقرأ عناوين البث واللقطات من الكاميرا (Hikvision وDahua وReolink وTapo…)." else "Asks the camera for its stream & snapshot URLs (Hikvision, Dahua, Reolink, Tapo…)."
+        },
+        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+    if (protocol != CameraProtocol.SNAPSHOT && protocol != CameraProtocol.ONVIF) OutlinedTextField(
+        streamPath, onStreamPath, singleLine = true, modifier = Modifier.fillMaxWidth(),
+        label = { Text(if (arabic) "مسار البث (اختياري)" else "Stream path (optional)") },
+        placeholder = { Text(if (protocol == CameraProtocol.RTSP) "/live  ·  /h264  ·  /11  ·  /stream1" else "/video  ·  /mjpeg  ·  rtsp://…") },
+    )
+    OutlinedTextField(
+        snapshotPath, onSnapshotPath, singleLine = true, modifier = Modifier.fillMaxWidth(),
+        label = { Text(if (arabic) "مسار اللقطة (اختياري)" else "Snapshot path (optional)") },
+        placeholder = { Text("/snapshot.jpg  ·  /cgi-bin/snapshot.cgi") },
+    )
+    Text(
+        if (arabic) "ملاحظة: كاميرات السحابة «PPPP» التي تعمل مع تطبيقات V720 / A9 / PV Cam Viewer غير مدعومة بعد — فعّل ONVIF أو RTSP في الكاميرا إن أمكن."
+        else "Note: “PPPP” cloud cameras used with the V720 / A9 / PV Cam Viewer apps aren’t supported yet — enable ONVIF or RTSP on the camera if it offers it.",
+        style = MaterialTheme.typography.bodySmall, color = HomeColors.Amber,
+    )
 }

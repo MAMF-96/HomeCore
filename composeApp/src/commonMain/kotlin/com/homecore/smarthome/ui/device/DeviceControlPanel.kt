@@ -1,6 +1,20 @@
 package com.homecore.smarthome.ui.device
 
 import com.homecore.smarthome.model.RoomId
+import com.homecore.smarthome.model.CameraStreamKind
+import com.homecore.smarthome.integration.camera.redactCredentials
+import com.homecore.smarthome.ui.camera.CameraView
+import com.homecore.smarthome.ui.camera.nativeVideoSupported
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.material.icons.automirrored.rounded.VolumeOff
+import androidx.compose.material.icons.automirrored.rounded.VolumeUp
+import androidx.compose.material.icons.rounded.Fullscreen
+import androidx.compose.material.icons.rounded.FullscreenExit
+import androidx.compose.material.icons.rounded.Mic
+import androidx.compose.material.icons.rounded.MicOff
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.animation.AnimatedContent
@@ -143,8 +157,9 @@ fun DeviceControlPanel(
             DeviceType.AC -> AcControls(device, vm, arabic)
             DeviceType.SWITCH -> SwitchControls(device)
             DeviceType.SENSOR -> SensorControls(device)
+            DeviceType.CAMERA -> CameraControls(device, arabic)
         }
-        DeviceHistory(device, vm, arabic)
+        if (device.type != DeviceType.CAMERA) DeviceHistory(device, vm, arabic)
         Spacer(Modifier.height(12.dp))
     }
 }
@@ -421,5 +436,54 @@ private fun DeviceEditDialog(device: SmartDevice, arabic: Boolean, onSave: (Stri
                 }
             }
         }
+    }
+}
+
+// ------------------------------------------ CAMERA ------------------------------------------
+
+@Composable
+private fun CameraControls(d: SmartDevice, arabic: Boolean) {
+    var muted by remember(d.id) { mutableStateOf(true) }
+    var fullscreen by remember(d.id) { mutableStateOf(false) }
+    val native = d.streamKind == CameraStreamKind.RTSP || d.streamKind == CameraStreamKind.HLS
+    val canListen = native && nativeVideoSupported && d.hasAudio != false
+    if (!fullscreen) {
+        Box(Modifier.fillMaxWidth().aspectRatio(16f / 9f).clip(RoundedCornerShape(20.dp))) {
+            CameraView(d, Modifier.fillMaxSize(), muted = muted)
+        }
+    } else {
+        // Only one player at a time: the inline view is released while fullscreen owns the stream.
+        Box(Modifier.fillMaxWidth().aspectRatio(16f / 9f).clip(RoundedCornerShape(20.dp)).background(Color.Black))
+        Dialog(onDismissRequest = { fullscreen = false }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+            Box(Modifier.fillMaxSize().background(Color.Black)) {
+                CameraView(d, Modifier.fillMaxSize(), muted = muted)
+                Row(Modifier.align(Alignment.TopEnd).padding(12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (canListen) FilledTonalIconButton(onClick = { muted = !muted }) {
+                        Icon(if (muted) Icons.AutoMirrored.Rounded.VolumeOff else Icons.AutoMirrored.Rounded.VolumeUp, null)
+                    }
+                    FilledTonalIconButton(onClick = { fullscreen = false }) { Icon(Icons.Rounded.FullscreenExit, if (arabic) "تصغير" else "Exit fullscreen") }
+                }
+            }
+        }
+    }
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+        if (canListen) FilledTonalButton(onClick = { muted = !muted }) {
+            Icon(if (muted) Icons.Rounded.MicOff else Icons.Rounded.Mic, null, Modifier.size(18.dp))
+            Spacer(Modifier.width(6.dp))
+            Text(if (muted) (if (arabic) "استماع" else "Listen") else (if (arabic) "كتم" else "Mute"))
+        }
+        FilledTonalButton(onClick = { fullscreen = true }) {
+            Icon(Icons.Rounded.Fullscreen, null, Modifier.size(18.dp))
+            Spacer(Modifier.width(6.dp))
+            Text(if (arabic) "ملء الشاشة" else "Fullscreen")
+        }
+    }
+    Section(if (arabic) "البث" else "Stream", d.streamKind?.name) {
+        listOfNotNull(
+            d.streamUrl?.let { (if (arabic) "الفيديو: " else "Video: ") + redactCredentials(it) },
+            d.snapshotUrl?.let { (if (arabic) "اللقطة: " else "Snapshot: ") + redactCredentials(it) },
+            if (d.hasAudio == true) (if (arabic) "الكاميرا تدعم الصوت (الميكروفون)" else "Camera has audio (microphone)") else null,
+            if (native && !nativeVideoSupported) (if (arabic) "البث المباشر RTSP متاح على أندرويد؛ هنا تُعرض لقطات." else "RTSP live view plays on Android; this platform shows snapshots.") else null,
+        ).forEach { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
     }
 }

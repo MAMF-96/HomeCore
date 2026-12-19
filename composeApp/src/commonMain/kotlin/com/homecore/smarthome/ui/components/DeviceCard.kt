@@ -2,6 +2,11 @@ package com.homecore.smarthome.ui.components
 
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -36,10 +41,15 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.homecore.smarthome.model.DeviceType
 import com.homecore.smarthome.model.SmartDevice
+import com.homecore.smarthome.ui.camera.CameraThumbnail
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.width
 import com.homecore.smarthome.ui.strings.LocalStrings
 
 @Composable
@@ -53,6 +63,7 @@ fun DeviceCard(
     modifier: Modifier = Modifier,
     onBrightness: ((Int) -> Unit)? = null,
 ) {
+    if (device.type == DeviceType.CAMERA) return CameraCard(device, arabic, selected, onClick, modifier)
     // Drag sideways across a light card to dim it, like sliding a finger along a real dimmer.
     val dimmable = onBrightness != null && device.brightness != null && device.isOnline
     var dragLevel by remember { mutableStateOf<Float?>(null) }
@@ -124,5 +135,55 @@ fun DeviceCard(
                 modifier = Modifier.padding(top = 2.dp),
             )
         }
+    }
+}
+
+/** Camera tile: a live thumbnail (refreshing still) with a pulsing LIVE badge, name and room under it. */
+@Composable
+private fun CameraCard(device: SmartDevice, arabic: Boolean, selected: Boolean, onClick: () -> Unit, modifier: Modifier) {
+    val s = LocalStrings.current
+    val accent = device.accent()
+    val scale by animateFloatAsState(if (selected) 1.02f else 1f)
+    GlassPanel(
+        modifier = modifier.scale(scale).clip(RoundedCornerShape(24.dp)).clickable(onClick = onClick).heightIn(min = 148.dp),
+        tint = if (device.isOnline) accent else null,
+        strong = selected,
+        contentPadding = 10.dp,
+    ) {
+        Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Box(Modifier.fillMaxWidth().aspectRatio(16f / 9f).clip(RoundedCornerShape(16.dp))) {
+                CameraThumbnail(device, Modifier.fillMaxWidth().aspectRatio(16f / 9f))
+                if (device.isOnline) LiveBadge(arabic, Modifier.align(Alignment.TopStart).padding(8.dp))
+            }
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(horizontal = 4.dp)) {
+                Icon(device.type.icon(), null, tint = accent, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(6.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(device.displayName(arabic), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(
+                        if (!device.isOnline) s.offline else (device.areaName ?: if (arabic) device.room.labelAr else device.room.labelEn) + " · " + device.statusLine(s),
+                        style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1,
+                    )
+                }
+            }
+        }
+    }
+}
+
+/** Red pulsing dot + "LIVE". The infinite transition only exists while this is composed (online cameras). */
+@Composable
+private fun LiveBadge(arabic: Boolean, modifier: Modifier = Modifier) {
+    val pulse = rememberInfiniteTransition().animateFloat(
+        initialValue = 0.35f, targetValue = 1f,
+        animationSpec = infiniteRepeatable(tween(900), RepeatMode.Reverse),
+    )
+    Row(
+        modifier.clip(CircleShape).background(Color.Black.copy(alpha = 0.55f)).padding(horizontal = 8.dp, vertical = 3.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        // Read in the graphicsLayer lambda: the animation invalidates drawing only, never recomposition.
+        Box(Modifier.size(7.dp).graphicsLayer { alpha = pulse.value }.clip(CircleShape).background(Color(0xFFFF4D4D)))
+        Spacer(Modifier.width(5.dp))
+        Text(if (arabic) "مباشر" else "LIVE", color = Color.White, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
     }
 }

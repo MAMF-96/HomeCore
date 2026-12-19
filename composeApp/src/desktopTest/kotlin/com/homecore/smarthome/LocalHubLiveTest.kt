@@ -1,7 +1,15 @@
 package com.homecore.smarthome
 
 import com.homecore.smarthome.debug.DebugLogger
+import com.homecore.smarthome.integration.LanScanner
+import com.homecore.smarthome.integration.camera.CameraHttpException
+import com.homecore.smarthome.integration.camera.discoverOnvifCameras
+import com.homecore.smarthome.integration.camera.fetchSnapshot
+import com.homecore.smarthome.integration.camera.isJpeg
+import com.homecore.smarthome.integration.camera.mjpegFrames
 import com.homecore.smarthome.model.AutomationAction
+import com.homecore.smarthome.model.CameraProtocol
+import com.homecore.smarthome.model.CameraStreamKind
 import com.homecore.smarthome.model.AutomationRule
 import com.homecore.smarthome.model.AutomationTrigger
 import com.homecore.smarthome.model.DeviceCommand
@@ -23,6 +31,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.take
+import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlin.test.Test
@@ -40,13 +50,19 @@ class LocalHubLiveTest {
         runBlocking {
             val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
             val http = HttpClient(CIO) { expectSuccess = false; install(HttpTimeout) { requestTimeoutMillis = 6_000 } }
-            val settings = PreferencesSettings(java.util.prefs.Preferences.userRoot().node("homecore-livetest-${System.nanoTime()}"))
+            val prefs = java.util.prefs.Preferences.userRoot().node("homecore-livetest-${System.nanoTime()}")
+            try {
+            val settings = PreferencesSettings(prefs)
             val hub = LocalHubRepository(scope, DebugLogger(), SettingsPreferencesStorage(settings), http) { println("NOTIFY $it") }
             hub.connect()
             hub.addIntegration(IntegrationConfig("", IntegrationKind.MQTT, "Broker", "127.0.0.1"))
             hub.addIntegration(IntegrationConfig("", IntegrationKind.SHELLY, "Shelly", "127.0.0.1", port = 8081))
             hub.addIntegration(IntegrationConfig("", IntegrationKind.TASMOTA, "Tasmota", "127.0.0.1", port = 8082))
             hub.addIntegration(IntegrationConfig("", IntegrationKind.ESPHOME, "ESPHome", "127.0.0.1", port = 8083))
+            // IP camera: AUTO (ONVIF + MJPEG probe → MJPEG wins) and strict ONVIF (→ RTSP from GetStreamUri, digest-authenticated).
+            hub.addIntegration(IntegrationConfig("", IntegrationKind.CAMERA, "Porch Cam", "127.0.0.1", port = 8084, username = "admin", password = "cam123"))
+            hub.addIntegration(IntegrationConfig("", IntegrationKind.CAMERA, "Garden Cam", "127.0.0.1", port = 8084, username = "admin", password = "cam123",
+                cameraProtocol = CameraProtocol.ONVIF))
 
             suspend fun waitFor(label: String, pred: (List<SmartDevice>) -> Boolean): List<SmartDevice> =
                 kotlinx.coroutines.withTimeoutOrNull(15_000) { hub.devices.first { pred(it) } }?.also { println("✓ $label") } ?: run {
@@ -58,10 +74,62 @@ class LocalHubLiveTest {
 
             val all = waitFor("all 8 devices discovered") { l ->
                 listOf("Kitchen Bulb", "Hall Sensor", "Desk Plug Relay", "Fan Socket", "Garage Light", "Porch Dimmer", "Bedside Lamp", "Bedroom Node")
-                    .all { n -> l.any { it.name == n } }
+                    .all { n -> l.any { it.name == n } } &&
+                    listOf("Hall Sensor", "Bedroom Node", "Garage Door sensor").all { n -> l.any { it.name == n && it.temperatureC != null } }
             }
             all.forEach { println("  ${it.type} ${it.name} on=${it.isOn} ${it.brightness ?: ""} ${it.temperatureC ?: ""}") }
-            assertTrue(hub.integrations.value.all { it.health == IntegrationHealth.Online })
+
+            // Cameras.
+            val cams = waitFor("both cameras online") { l -> l.count { it.type == DeviceType.CAMERA && it.isOnline } == 2 }
+            val porch = cams.named("Porch Cam")
+            val garden = cams.named("Garden Cam")
+            println("  porch ${porch.streamKind} ${porch.streamUrl} snap=${porch.snapshotUrl} audio=${porch.hasAudio}")
+            println("  garden ${garden.streamKind} ${garden.streamUrl} snap=${garden.snapshotUrl} audio=${garden.hasAudio}")
+            assertEquals(CameraStreamKind.MJPEG, porch.streamKind)
+            assertEquals("http://admin:cam123@127.0.0.1:8084/video", porch.streamUrl)
+            assertEquals("http://admin:cam123@127.0.0.1:8084/snapshot.jpg", porch.snapshotUrl)
+            assertEquals(CameraStreamKind.RTSP, garden.streamKind)
+            assertEquals("rtsp://admin:cam123@127.0.0.1:8554/live?profile=main&x=1", garden.streamUrl)
+            assertEquals("http://admin:cam123@127.0.0.1:8084/snapshot.jpg", garden.snapshotUrl)
+            assertEquals(true, garden.hasAudio)
+            assertTrue(hub.sendCommand(DeviceCommand(porch.id, isOn = false)).isFailure, "cameras are read-only")
+            val frames = withTimeout(10_000) { mjpegFrames(http, porch.streamUrl!!).take(3).toList() }
+            assertTrue(frames.size >= 2 && frames.all { isJpeg(it) && it.size > 100 }, "MJPEG frames")
+            assertTrue(frames.map { it.contentHashCode() }.distinct().size >= 2, "frames change")
+            println("✓ MJPEG ${frames.map { it.size }} bytes")
+            // HTTP Digest (RFC 2617): the sim rejects Basic on /digest/*, so this proves the 401 → Digest retry.
+            val digestUrl = "http://admin:cam123@127.0.0.1:8084/digest/snapshot.jpg"
+            val digestSnap = fetchSnapshot(http, digestUrl)
+            assertTrue(isJpeg(digestSnap) && digestSnap.size > 100, "Digest snapshot")
+            val badDigest = runCatching { fetchSnapshot(http, "http://admin:nope@127.0.0.1:8084/digest/snapshot.jpg") }.exceptionOrNull()
+            assertTrue(badDigest is CameraHttpException && badDigest.message!!.contains("password"), "wrong Digest password → $badDigest")
+            val digestFrames = withTimeout(10_000) { mjpegFrames(http, "http://admin:cam123@127.0.0.1:8084/digest/video").take(2).toList() }
+            assertTrue(digestFrames.size == 2 && digestFrames.all { isJpeg(it) }, "Digest MJPEG frames")
+            // Credentials are withheld from a URL whose host is not the camera's, and redirects are not followed.
+            val foreign = runCatching { fetchSnapshot(http, digestUrl, credentialHost = "192.0.2.1") }.exceptionOrNull()
+            assertTrue(foreign is CameraHttpException, "creds not sent to a foreign host → $foreign")
+            assertTrue(runCatching { fetchSnapshot(http, "http://127.0.0.1:8084/redirect/snapshot.jpg") }.isFailure, "redirect not followed")
+            println("✓ Digest snapshot ${digestSnap.size} bytes + MJPEG, creds scoped, no redirects")
+            val bad = hub.addIntegration(IntegrationConfig("", IntegrationKind.CAMERA, "Bad Cam", "127.0.0.1", port = 8084, username = "admin", password = "nope",
+                cameraProtocol = CameraProtocol.ONVIF))
+            val badHealth = withTimeout(15_000) { hub.integrations.first { l -> l.any { it.config.id == bad.id && it.health is IntegrationHealth.Failed } } }
+                .first { it.config.id == bad.id }.health
+            println("  wrong password → $badHealth")
+            assertTrue((badHealth as IntegrationHealth.Failed).message.contains("password", ignoreCase = true))
+            hub.removeIntegration(bad.id)
+            withTimeout(5_000) { hub.integrations.first { l -> l.none { it.config.id == bad.id } } }
+
+            // ONVIF WS-Discovery (UDP multicast) → Devices-tab scan → one-tap pair creates a CAMERA integration.
+            val probe = discoverOnvifCameras(2_000)
+            println("  WS-Discovery: $probe")
+            assertTrue(probe.any { it.host == "127.0.0.1" && it.port == 8084 && it.path == "/onvif/device_service" && it.name == "Sim Camera" }, "WS-Discovery found the sim camera")
+            val found = withTimeout(10_000) { LanScanner(http).scan(emptyList()).first { it.address == "camera://127.0.0.1:8084" } }
+            assertEquals(DeviceType.CAMERA, found.type)
+            val paired = hub.pair(found, RoomId.LIVING_ROOM).getOrThrow()
+            println("✓ paired '${paired.name}' ${paired.streamKind} ${paired.streamUrl}")
+            assertEquals(DeviceType.CAMERA, paired.type)
+            assertEquals(CameraStreamKind.MJPEG, paired.streamKind) // no credentials: ONVIF refused, open MJPEG still works
+            assertTrue(hub.integrations.value.all { it.health == IntegrationHealth.Online }, hub.integrations.value.joinToString { "${it.config.name}=${it.health}" })
             assertEquals(DeviceType.LIGHT, all.named("Kitchen Bulb").type)
             assertEquals(22.5, all.named("Hall Sensor").temperatureC)
             assertEquals(23.4, all.named("Bedroom Node").temperatureC)
@@ -122,12 +190,16 @@ class LocalHubLiveTest {
             val hub2 = LocalHubRepository(scope, DebugLogger(), SettingsPreferencesStorage(settings), http) {}
             hub2.connect()
             withTimeout(15_000) { hub2.devices.first { l -> l.any { it.name == "Pendant" && it.room == RoomId.KITCHEN } } }
-            assertEquals(4, hub2.integrations.value.size)
+            assertEquals(7, hub2.integrations.value.size)
             assertEquals(1, hub2.scenes.value.size)
             assertEquals(1, hub2.automations.value.size)
             println("✓ state restored after restart")
             hub2.disconnect()
             scope.cancel()
+            } finally {
+                // Never leave the temp java prefs node behind.
+                runCatching { prefs.removeNode(); prefs.flush() }
+            }
         }
     }
 }

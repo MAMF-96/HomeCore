@@ -421,7 +421,7 @@ class HomeAssistantRepository(
             c.targetTempC?.let { t -> add("climate.set_temperature" to buildJsonObject { put("temperature", t) }) }
             if (c.isOn == true && c.acMode == null && !d.isOn) add("climate.turn_on" to JsonObject(emptyMap()))
         }
-        DeviceType.SENSOR -> emptyList()
+        DeviceType.SENSOR, DeviceType.CAMERA -> emptyList()
     }
 
     private fun hvac(m: AcMode) = when (m) { AcMode.COOL -> "cool"; AcMode.HEAT -> "heat"; AcMode.FAN -> "fan_only"; AcMode.AUTO -> "auto" }

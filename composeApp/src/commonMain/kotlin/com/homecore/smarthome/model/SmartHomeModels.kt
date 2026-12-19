@@ -13,7 +13,11 @@ enum class RoomId(val labelEn: String, val labelAr: String) {
 }
 
 @Serializable
-enum class DeviceType { SWITCH, LIGHT, AC, SENSOR }
+enum class DeviceType { SWITCH, LIGHT, AC, SENSOR, CAMERA }
+
+/** How a camera's [SmartDevice.streamUrl] is played: MJPEG/SNAPSHOT run everywhere, RTSP/HLS need a native player. */
+@Serializable
+enum class CameraStreamKind { MJPEG, SNAPSHOT, RTSP, HLS }
 
 @Serializable
 enum class AcMode { COOL, HEAT, FAN, AUTO }
@@ -55,9 +59,15 @@ data class SmartDevice(
     val batteryPercent: Int? = null,
     /** Free-form area name from the backend (e.g. a Home Assistant area). */
     val areaName: String? = null,
+    // Camera (URLs may carry `user:pass@` userinfo; HTTP players turn it into Basic auth)
+    val streamUrl: String? = null,
+    val snapshotUrl: String? = null,
+    val streamKind: CameraStreamKind? = null,
+    val hasAudio: Boolean? = null,
 ) {
     fun displayName(arabic: Boolean) = if (arabic) nameAr else name
-    val isControllable: Boolean get() = type != DeviceType.SENSOR
+    /** Sensors and cameras have no on/off: they are watched, not switched. */
+    val isControllable: Boolean get() = type != DeviceType.SENSOR && type != DeviceType.CAMERA
 }
 
 /** Partial update. Null fields are left untouched. */
