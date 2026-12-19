@@ -10,6 +10,8 @@ import com.homecore.smarthome.model.DiscoveredDevice
 import com.homecore.smarthome.model.HubConfig
 import com.homecore.smarthome.model.RoomId
 import com.homecore.smarthome.model.SmartDevice
+import com.homecore.smarthome.model.camerasOnly
+import com.homecore.smarthome.model.smartHomeOnly
 import com.homecore.smarthome.platform.AssistantIntent
 import com.homecore.smarthome.platform.DeepLinkRouter
 import com.homecore.smarthome.platform.VoiceInputState
@@ -28,7 +30,7 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
-enum class AppTab { HOME, SCENES, DEVICES, SETTINGS }
+enum class AppTab { HOME, CAMERAS, SCENES, DEVICES, SETTINGS }
 
 data class UiMessage(val text: String, val isError: Boolean = false)
 
@@ -46,13 +48,22 @@ data class CommandPaletteState(
     val lastResult: UiMessage? = null,
 )
 
+private const val KEY_CAMERA_COLUMNS = "camera_grid_columns"
+
 class SmartHomeViewModel(private val c: AppContainer) : ViewModel() {
     private val repo = c.repository
     private val prefs = c.preferences
     val haptics = c.platform.haptics
     val voiceInput = c.platform.voiceInput
 
+    /** Every device, cameras included (device lookup, inspector). Smart-home lists use [smartDevices]. */
     val devices = repo.devices
+    /** Lights, switches, ACs and sensors: what Home, Devices, scenes, automations and voice work with. */
+    val smartDevices: StateFlow<List<SmartDevice>> = repo.devices.map { it.smartHomeOnly() }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, repo.devices.value.smartHomeOnly())
+    /** Cameras only: the Cameras tab. */
+    val cameras: StateFlow<List<SmartDevice>> = repo.devices.map { it.camerasOnly() }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, repo.devices.value.camerasOnly())
     val scenes = repo.scenes
     val automations = repo.automations
     val connection = repo.connectionState
@@ -83,9 +94,9 @@ class SmartHomeViewModel(private val c: AppContainer) : ViewModel() {
     val selectedDevice: StateFlow<SmartDevice?> = combine(devices, _selectedId) { list, id -> list.firstOrNull { it.id == id } }
         .stateIn(viewModelScope, SharingStarted.Eagerly, null)
 
-    val visibleDevices: StateFlow<List<SmartDevice>> = combine(devices, _room) { list, r ->
+    val visibleDevices: StateFlow<List<SmartDevice>> = combine(smartDevices, _room) { list, r ->
         if (r == RoomId.ALL) list else list.filter { it.room == r }
-    }.stateIn(viewModelScope, SharingStarted.Eagerly, devices.value)
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, smartDevices.value)
 
     private val _pending = MutableStateFlow<Set<String>>(emptySet())
     val pendingDevices = _pending.asStateFlow()
@@ -137,7 +148,20 @@ class SmartHomeViewModel(private val c: AppContainer) : ViewModel() {
     /** Shows [text] in the app snackbar (e.g. a camera recording saved after its panel was closed). */
     fun notify(text: String, isError: Boolean = false) { _messages.trySend(UiMessage(text, isError)) }
 
-    fun selectTab(t: AppTab) { _tab.value = t }
+    /** Switching tabs closes the inspector: a camera selected on the Cameras tab must not show up on Home. */
+    fun selectTab(t: AppTab) { if (_tab.value != t) _selectedId.value = null; _tab.value = t }
+
+    // ---- cameras tab ------------------------------------------------------------------------
+    private val _cameraColumns = MutableStateFlow(
+        com.homecore.smarthome.ui.cameras.normalizeGridColumns(c.preferences.readBlob(KEY_CAMERA_COLUMNS)?.trim()?.toIntOrNull()),
+    )
+    /** Cameras grid layout (1, 2 or 4 columns), persisted. */
+    val cameraColumns = _cameraColumns.asStateFlow()
+    fun setCameraColumns(n: Int) {
+        val v = com.homecore.smarthome.ui.cameras.normalizeGridColumns(n)
+        _cameraColumns.value = v
+        c.preferences.writeBlob(KEY_CAMERA_COLUMNS, v.toString())
+    }
     fun selectRoom(r: RoomId) { haptics.tick(); _room.value = r }
     fun selectDevice(id: String?) { _selectedId.value = id }
     fun dismissMockBanner() { _mockBannerDismissed.value = true }
@@ -267,7 +291,7 @@ class SmartHomeViewModel(private val c: AppContainer) : ViewModel() {
     fun dismissFoundCamera(id: String) = c.cameraDiscoveryStore.dismiss(id)
     fun resetDismissedCameras() = c.cameraDiscoveryStore.resetDismissed()
 
-    /** Adds a discovered camera through the normal pairing path, then opens it on Home. */
+    /** Adds a discovered camera through the normal pairing path, then opens it on the Cameras tab. */
     fun addFoundCamera(cam: com.homecore.smarthome.discovery.FoundCamera) {
         if (_addingCamera.value != null) return
         _addingCamera.value = cam.id
@@ -277,7 +301,7 @@ class SmartHomeViewModel(private val c: AppContainer) : ViewModel() {
                 protocol = com.homecore.smarthome.model.Protocol.WIFI, address = cam.pairAddress, signalDbm = -50,
             )
             repo.pair(device, RoomId.ALL)
-                .onSuccess { d -> haptics.success(); _tab.value = AppTab.HOME; _selectedId.value = d.id; _messages.send(UiMessage("${cam.label} ✓")) }
+                .onSuccess { d -> haptics.success(); _tab.value = AppTab.CAMERAS; _selectedId.value = d.id; _messages.send(UiMessage("${cam.label} ✓")) }
                 .onFailure { haptics.error(); _messages.send(UiMessage(it.message ?: "Pairing failed", true)) }
             _addingCamera.value = null
         }

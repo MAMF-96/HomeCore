@@ -26,6 +26,8 @@ import androidx.compose.material.icons.rounded.CloudOff
 import androidx.compose.material.icons.rounded.Keyboard
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Videocam
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.ToggleOn
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
@@ -66,14 +68,14 @@ import com.homecore.smarthome.ui.theme.HomeColors
 @Composable
 fun HomeScreen(vm: SmartHomeViewModel, arabic: Boolean, expanded: Boolean, voiceSupported: Boolean) {
     val s = LocalStrings.current
-    val all by vm.devices.collectAsState()
+    val all by vm.smartDevices.collectAsState()
+    val cameras by vm.cameras.collectAsState()
     val visible by vm.visibleDevices.collectAsState()
     val room by vm.room.collectAsState()
     val selected by vm.selectedDevice.collectAsState()
     val pending by vm.pendingDevices.collectAsState()
     val connection by vm.connection.collectAsState()
     val scenes by vm.scenes.collectAsState()
-    val foundCameras by vm.foundCameras.collectAsState()
 
     val activeCount = all.count { it.isOn && it.isControllable }
     val totalWatts = all.sumOf { it.powerWatts ?: 0.0 } + all.count { it.type.name == "LIGHT" && it.isOn } * 9.0 +
@@ -87,9 +89,6 @@ fun HomeScreen(vm: SmartHomeViewModel, arabic: Boolean, expanded: Boolean, voice
             verticalArrangement = Arrangement.spacedBy(12.dp),
             modifier = Modifier.fillMaxSize(),
         ) {
-            if (foundCameras.isNotEmpty()) item(span = { GridItemSpan(maxLineSpan) }) {
-                com.homecore.smarthome.ui.discovery.NewCamerasCard(vm, arabic)
-            }
             item(span = { GridItemSpan(maxLineSpan) }) {
                 HomeHero(
                     devices = all, arabic = arabic,
@@ -120,6 +119,9 @@ fun HomeScreen(vm: SmartHomeViewModel, arabic: Boolean, expanded: Boolean, voice
                         }
                     }
                 }
+            }
+            if (cameras.isNotEmpty()) item(span = { GridItemSpan(maxLineSpan) }) {
+                CamerasChip(cameras.count { it.isOnline }, cameras.size, arabic) { vm.selectTab(com.homecore.smarthome.presentation.AppTab.CAMERAS) }
             }
             if (scenes.isNotEmpty()) item(span = { GridItemSpan(maxLineSpan) }) {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -221,6 +223,23 @@ private fun WelcomeCard(vm: SmartHomeViewModel, arabic: Boolean) {
             androidx.compose.material3.TextButton(onClick = { vm.setMockMode(true) }, modifier = Modifier.fillMaxWidth()) {
                 Text(if (arabic) "جرّب العرض التوضيحي بأجهزة وهمية" else "Try the demo with simulated devices")
             }
+        }
+    }
+}
+
+/** Compact shortcut to the Cameras tab ("Cameras: 3 online"). */
+@Composable
+private fun CamerasChip(online: Int, total: Int, arabic: Boolean, onClick: () -> Unit) {
+    GlassPanel(Modifier.fillMaxWidth().clip(RoundedCornerShape(24.dp)).clickable(onClick = onClick), contentPadding = 12.dp) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Box(Modifier.size(30.dp).clip(CircleShape).background(HomeColors.Cyan.copy(alpha = 0.18f)), contentAlignment = Alignment.Center) {
+                Icon(Icons.Rounded.Videocam, null, tint = HomeColors.Cyan, modifier = Modifier.size(18.dp))
+            }
+            Text(
+                if (arabic) "الكاميرات: $online متصلة من $total" else "Cameras: $online online of $total",
+                Modifier.weight(1f), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold,
+            )
+            Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
 }

@@ -46,7 +46,7 @@ All confidence HIGH for code/field (read from code) unless noted; values come fr
 | SD recording mode | {code:203,sdMoveMode:v}: 0 off? 1 on-motion, 4 (RecordingSettings: "detection recording"=1, "full day"=0, third option=4) | AP | no |
 | SD continuous record | {code:209,sdCardReco:0|1} | AP? | yes |
 | Cloud record | {code:225,cloudStorageReco:1}; {code:221,cloudStorage:v} (cloud service flag; NOTE 221 in AP = setApPwd) | cloud | no |
-| SD format | {code:207} (plain, devTarget) ; rsp code 207 | AP | no |
+| SD format | 502/{code:207,devTarget} (AP builder OooOO0o -> NaxclowApChannel.sendApCommand wraps in 502, like 208/299; cloud path sends {code:207} via sendForwardCommand) ; rsp code 207 | AP | no |
 | SD status | {code:218} -> sdDevStatus | AP | yes |
 | SD album | 414 info, 416 {albumPageId} pictures, 418? page delete (code TYPE_CUSTOM_WAVE_SHAPE=421?), 420 {albumJpegId} single delete, 4xx stop show; plain JSON with "target" | AP | no |
 | SD list/play/delete | 400/402/404/406/408 plain JSON (HC), delete file {code:412,target,date,hours,minute} | AP | list/play yes, delete no |
@@ -56,8 +56,8 @@ All confidence HIGH for code/field (read from code) unless noted; values come fr
 | Power off | {code:224} | AP | no |
 | Battery | {code:223} | AP | no |
 | Wi-Fi scan | {code:211} | AP | no |
-| Set Wi-Fi (STA) | {code:204,s:ssid,p:pass[,url:...]} | AP | yes (204) |
-| Set AP password | {code:221,setApPwd:"..."} | AP | no |
+| Set Wi-Fi (STA) | {code:204,s:ssid,p:pass[,url:...]}; HomeCore validates SSID 1..32 UTF-8 bytes, password empty (open) or 8..36 chars (a9-v720 set-wifi limit; stricter than WPA's 63) | AP | yes (204) |
+| Set AP password | {code:221,setApPwd:"..."}; HomeCore enforces 8..36 chars | AP | no |
 | Switch to AP mode | {code:208} | AP | no |
 | Pir/power mode | {code:212,pirSysMode:0 mains,1 deep sleep,2 low-power long connect} | cloud | no |
 | Time zone | {code:245,setTimeZone:"<tz>"} | cloud | no |

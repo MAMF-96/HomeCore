@@ -367,13 +367,34 @@ object V720Commands {
     fun motionSensitivity(grade: Int) = set(V720.CODE_MOVE_GRADE, "moveGrade", grade)
     /** `{code:203,sdMoveMode}`: 0 full day, 1 on detection, 4 third option (values not fully enumerated). */
     fun sdRecordMode(mode: Int) = set(V720.CODE_SD_MOVE_MODE, "sdMoveMode", mode)
+    /** `502/{code:207,devTarget}`: the vendor AP builder sends it through `sendApCommand` (the 502 wrapper), like 208 / 299. */
     fun sdFormat() = V720Command(V720.CODE_SD_FORMAT, ends = true)
     fun powerOff() = V720Command(V720.CODE_POWER_OFF, ends = true)
     fun battery() = V720Command(V720.CODE_BATTERY)
     fun wifiScan() = V720Command(V720.CODE_WIFI_SCAN)
+    /** SSID length limit (802.11: 1..32 bytes, counted as UTF-8). */
+    const val SSID_MAX_BYTES = 32
+    /**
+     * Router / hotspot password length the camera accepts: the a9-v720 reference states 8..36 for set-wifi. WPA itself
+     * allows up to 63, but longer ones are not known to work on this firmware, so HomeCore stays within 8..36.
+     */
+    val PASSWORD_LENGTH = 8..36
+
+    fun isValidSsid(ssid: String) = ssid.isNotEmpty() && ssid.encodeToByteArray().size <= SSID_MAX_BYTES
+    /** Empty = open network; otherwise [PASSWORD_LENGTH]. */
+    fun isValidWifiPassword(password: String) = password.isEmpty() || password.length in PASSWORD_LENGTH
+    fun isValidApPassword(password: String) = password.length in PASSWORD_LENGTH
+
     /** `{code:204,s,p}`: join a router (STA). The camera leaves AP mode. */
-    fun setWifi(ssid: String, password: String) = V720Command(V720.CODE_SET_WIFI, mapOf("s" to ssid, "p" to password), ends = true)
-    fun setApPassword(password: String) = V720Command(V720.CODE_SET_AP_PWD, mapOf("setApPwd" to password), ends = true)
+    fun setWifi(ssid: String, password: String): V720Command {
+        require(isValidSsid(ssid)) { "SSID must be 1..$SSID_MAX_BYTES UTF-8 bytes" }
+        require(isValidWifiPassword(password)) { "Wi-Fi password must be empty (open) or ${PASSWORD_LENGTH.first}..${PASSWORD_LENGTH.last} characters" }
+        return V720Command(V720.CODE_SET_WIFI, mapOf("s" to ssid, "p" to password), ends = true)
+    }
+    fun setApPassword(password: String): V720Command {
+        require(isValidApPassword(password)) { "Hotspot password must be ${PASSWORD_LENGTH.first}..${PASSWORD_LENGTH.last} characters" }
+        return V720Command(V720.CODE_SET_AP_PWD, mapOf("setApPwd" to password), ends = true)
+    }
     fun switchToAp() = V720Command(V720.CODE_SWITCH_TO_AP, ends = true)
     fun selectCamera(camId: Int) = set(V720.CODE_CAM_SELECT, "camId", camId)
     /** Experimental: cloud MQTT setting, assumed to work inside the 502 wrapper. */

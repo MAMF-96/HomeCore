@@ -2,6 +2,9 @@ package com.homecore.smarthome.ui.camera
 
 import javax.sound.sampled.AudioFormat
 import javax.sound.sampled.AudioSystem
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 
 actual val micCaptureSupported: Boolean = true
 
@@ -21,6 +24,11 @@ actual fun openMicCapture(): MicCapture? = runCatching {
     }
     object : MicCapture {
         override fun read(buf: ByteArray, off: Int, len: Int): Int = line.read(buf, off, len).let { if (it < 0) -1 else it }
+        /** stop() + flush() from the cancelling thread make a blocked read() return what it has. */
+        override fun abort() { runCatching { line.stop(); line.flush() } }
         override fun close() { runCatching { line.stop() }; line.close() }
     }
 }.getOrNull()
+
+@OptIn(ExperimentalCoroutinesApi::class)
+internal actual val micDispatcher: CoroutineDispatcher = Dispatchers.IO.limitedParallelism(1)

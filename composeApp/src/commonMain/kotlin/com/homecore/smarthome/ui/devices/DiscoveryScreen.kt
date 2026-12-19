@@ -56,7 +56,7 @@ import com.homecore.smarthome.ui.strings.LocalStrings
 fun DiscoveryScreen(vm: SmartHomeViewModel, arabic: Boolean) {
     val s = LocalStrings.current
     val state by vm.discovery.collectAsState()
-    val devices by vm.devices.collectAsState()
+    val devices by vm.smartDevices.collectAsState()
     val logbook by vm.logbook.collectAsState()
     var protocols by remember { mutableStateOf(setOf(Protocol.WIFI, Protocol.MQTT, Protocol.LAN, Protocol.MATTER)) }
 

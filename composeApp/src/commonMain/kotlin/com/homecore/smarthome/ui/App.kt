@@ -27,6 +27,9 @@ import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DevicesOther
 import androidx.compose.material.icons.rounded.Home
+import androidx.compose.material.icons.rounded.Videocam
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
 import androidx.compose.material.icons.rounded.Science
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -71,6 +74,7 @@ import com.homecore.smarthome.presentation.AppTab
 import com.homecore.smarthome.presentation.SmartHomeViewModel
 import com.homecore.smarthome.ui.command.CommandPalette
 import com.homecore.smarthome.ui.components.AmbientBackground
+import com.homecore.smarthome.ui.cameras.CamerasScreen
 import com.homecore.smarthome.ui.components.GlassPanel
 import com.homecore.smarthome.ui.device.DeviceControlPanel
 import com.homecore.smarthome.ui.devices.DiscoveryScreen
@@ -125,6 +129,7 @@ private data class Dest(val tab: AppTab, val icon: ImageVector, val label: (com.
 
 private val Destinations = listOf(
     Dest(AppTab.HOME, Icons.Rounded.Home) { it.home },
+    Dest(AppTab.CAMERAS, Icons.Rounded.Videocam) { if (it === ArStrings) "الكاميرات" else "Cameras" },
     Dest(AppTab.SCENES, Icons.Rounded.AutoAwesome) { it.scenes },
     Dest(AppTab.DEVICES, Icons.Rounded.DevicesOther) { it.devices },
     Dest(AppTab.SETTINGS, Icons.Rounded.Settings) { it.settings },
@@ -138,6 +143,7 @@ private fun CompactShell(vm: SmartHomeViewModel, arabic: Boolean) {
     val tab by vm.tab.collectAsState()
     val selected by vm.selectedDevice.collectAsState()
     val pending by vm.pendingDevices.collectAsState()
+    val newCameras = vm.foundCameras.collectAsState().value.size
     val snackbar = remember { SnackbarHostState() }
     Messages(vm, snackbar)
 
@@ -151,7 +157,7 @@ private fun CompactShell(vm: SmartHomeViewModel, arabic: Boolean) {
                 Destinations.forEach { d ->
                     NavigationBarItem(
                         selected = tab == d.tab, onClick = { vm.selectTab(d.tab) },
-                        icon = { Icon(d.icon, null) }, label = { Text(d.label(s)) },
+                        icon = { DestIcon(d, newCameras) }, label = { Text(d.label(s)) },
                     )
                 }
             }
@@ -160,7 +166,8 @@ private fun CompactShell(vm: SmartHomeViewModel, arabic: Boolean) {
         Box(Modifier.padding(padding).fillMaxSize()) { TabContent(vm, tab, arabic, expanded = false) }
     }
 
-    if (selected != null) {
+    // Cameras open full-page inside the Cameras tab, not in a sheet.
+    if (selected != null && selected?.type != com.homecore.smarthome.model.DeviceType.CAMERA) {
         val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = true)
         ModalBottomSheet(
             onDismissRequest = { vm.selectDevice(null) },
@@ -179,6 +186,7 @@ private fun ExpandedShell(vm: SmartHomeViewModel, arabic: Boolean) {
     val tab by vm.tab.collectAsState()
     val selected by vm.selectedDevice.collectAsState()
     val pending by vm.pendingDevices.collectAsState()
+    val newCameras = vm.foundCameras.collectAsState().value.size
     val snackbar = remember { SnackbarHostState() }
     Messages(vm, snackbar)
 
@@ -195,7 +203,7 @@ private fun ExpandedShell(vm: SmartHomeViewModel, arabic: Boolean) {
                 Destinations.forEach { d ->
                     NavigationRailItem(
                         selected = tab == d.tab, onClick = { vm.selectTab(d.tab) },
-                        icon = { Icon(d.icon, null) }, label = { Text(d.label(s)) },
+                        icon = { DestIcon(d, newCameras) }, label = { Text(d.label(s)) },
                     )
                 }
             }
@@ -203,13 +211,15 @@ private fun ExpandedShell(vm: SmartHomeViewModel, arabic: Boolean) {
                 MockBanner(vm)
                 Box(Modifier.weight(1f)) { TabContent(vm, tab, arabic, expanded = true) }
             }
-            if (tab == AppTab.HOME) {
+            if (tab == AppTab.HOME || tab == AppTab.CAMERAS) {
                 GlassPanel(
                     Modifier.width(380.dp).fillMaxHeight().padding(12.dp),
                     strong = true, contentPadding = 0.dp,
                 ) {
                     Column(Modifier.fillMaxSize().padding(top = 12.dp)) {
-                        DeviceControlPanel(
+                        if (selected == null && tab == AppTab.CAMERAS) Box(Modifier.fillMaxWidth().padding(32.dp), contentAlignment = Alignment.Center) {
+                            Text(if (arabic) "اختر كاميرا لعرضها" else "Select a camera to open it", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        } else DeviceControlPanel(
                             selected, vm, arabic, pending = selected?.id in pending,
                             onClose = if (selected != null) ({ vm.selectDevice(null) }) else null,
                         )
@@ -220,11 +230,19 @@ private fun ExpandedShell(vm: SmartHomeViewModel, arabic: Boolean) {
     }
 }
 
+/** Tab icon; the Cameras tab shows a badge while the scanner has new cameras to offer. */
+@Composable
+private fun DestIcon(d: Dest, newCameras: Int) {
+    if (d.tab == AppTab.CAMERAS && newCameras > 0) BadgedBox(badge = { Badge { Text("$newCameras") } }) { Icon(d.icon, null) }
+    else Icon(d.icon, null)
+}
+
 @Composable
 private fun TabContent(vm: SmartHomeViewModel, tab: AppTab, arabic: Boolean, expanded: Boolean) {
     AnimatedContent(tab, transitionSpec = { fadeIn() togetherWith fadeOut() }) { t ->
         when (t) {
             AppTab.HOME -> HomeScreen(vm, arabic, expanded, vm.voiceInput.isSupported)
+            AppTab.CAMERAS -> CamerasScreen(vm, arabic, expanded)
             AppTab.SCENES -> ScenesScreen(vm, arabic, expanded)
             AppTab.DEVICES -> DiscoveryScreen(vm, arabic)
             AppTab.SETTINGS -> SettingsScreen(vm, arabic)

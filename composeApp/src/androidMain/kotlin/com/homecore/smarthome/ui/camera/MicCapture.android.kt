@@ -11,6 +11,9 @@ import android.media.audiofx.AutomaticGainControl
 import android.media.audiofx.NoiseSuppressor
 import com.homecore.smarthome.HomeCoreApplication
 import com.homecore.smarthome.media.AndroidAppContext
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 
 actual val micCaptureSupported: Boolean = true
 
@@ -41,10 +44,23 @@ actual fun openMicCapture(): MicCapture? {
         if (AutomaticGainControl.isAvailable()) AutomaticGainControl.create(id)?.let { it.enabled = true; effects += it }
         r.startRecording()
         object : MicCapture {
+            private val lock = Any()
+            private var released = false
+
             override fun read(buf: ByteArray, off: Int, len: Int): Int = r.read(buf, off, len).let { if (it < 0) -1 else it }
-            override fun close() {
+
+            /** AudioRecord.stop() from the cancelling thread makes a blocked read() return; release waits for [close]. */
+            override fun abort() = synchronized(lock) {
+                if (!released && r.recordingState == AudioRecord.RECORDSTATE_RECORDING) runCatching { r.stop() }
+                Unit
+            }
+
+            /** Runs on the reading thread once read() has returned, so release() never races a read in progress. */
+            override fun close() = synchronized(lock) {
+                if (released) return@synchronized
+                released = true
                 effects.forEach { runCatching { it.release() } }
-                runCatching { r.stop() }
+                if (r.recordingState == AudioRecord.RECORDSTATE_RECORDING) runCatching { r.stop() }
                 r.release()
             }
         }
@@ -54,3 +70,6 @@ actual fun openMicCapture(): MicCapture? {
         null
     }
 }
+
+@OptIn(ExperimentalCoroutinesApi::class)
+internal actual val micDispatcher: CoroutineDispatcher = Dispatchers.IO.limitedParallelism(1)

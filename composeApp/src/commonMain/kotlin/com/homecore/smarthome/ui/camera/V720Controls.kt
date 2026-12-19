@@ -32,6 +32,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -60,8 +61,15 @@ import com.homecore.smarthome.model.DeviceCommand
 import com.homecore.smarthome.model.SmartDevice
 import com.homecore.smarthome.presentation.SmartHomeViewModel
 import com.homecore.smarthome.ui.components.GlassPanel
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withTimeout
 import kotlinx.datetime.TimeZone
 
 /** Camera IDs starting with "22" have no phone→camera audio path in the vendor app's device table. */
@@ -94,6 +102,9 @@ fun V720Controls(d: SmartDevice, vm: SmartHomeViewModel, arabic: Boolean, talk: 
     val sd by (stream?.sdState ?: NO_SD).collectAsState()
     val scope = rememberCoroutineScope()
     val ready = d.isOnline && stream != null
+    // Stream a PTZ direction was sent to and not yet stopped. Leaving the screen mid-press still stops the motor.
+    var ptzHeld by remember(d.id) { mutableStateOf<V720Stream?>(null) }
+    DisposableEffect(d.id) { onDispose { ptzHeld?.let { ptzHeld = null; ptzSend(it, V720Commands.PTZ_STOP) } } }
 
     fun run(ok: String? = null, block: suspend (V720Stream) -> Unit) {
         val st = stream ?: return
@@ -140,7 +151,16 @@ fun V720Controls(d: SmartDevice, vm: SmartHomeViewModel, arabic: Boolean, talk: 
                 }
                 if (info.hasPtz) {
                     Text(if (arabic) "التحريك (PTZ) — اضغط مطولاً" else "Pan / tilt — hold to move", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    PtzPad(ready) { dir -> cmd(V720Commands.ptz(dir)) }
+                    PtzPad(
+                        ready,
+                        onPress = { dir ->
+                            stream?.let { st ->
+                                ptzHeld = st
+                                ptzSend(st, dir) { e -> onNotice(CaptureNotice(e.message ?: "Error", isError = true)) }
+                            }
+                        },
+                        onRelease = { ptzHeld?.let { ptzHeld = null; ptzSend(it, V720Commands.PTZ_STOP) } },
+                    )
                 }
                 if (info.isDual) {
                     val cam = info.int("camId")
@@ -323,15 +343,33 @@ private fun Group(title: String, content: @Composable () -> Unit) {
 private fun Chip(label: String, selected: Boolean, enabled: Boolean = true, onClick: () -> Unit) =
     FilterChip(selected = selected, enabled = enabled, onClick = onClick, label = { Text(label) })
 
-/** D-pad: press sends the direction, release sends stop (`motorState` 0), as the vendor app does. */
+/**
+ * PTZ commands run on a scope that outlives the screen, so the stop after a press is sent even when the composition (and its
+ * scope) is already gone; otherwise the motor keeps turning. [ptzLock] is fair and taken in call order (UNDISPATCHED), so a
+ * stop can never overtake the direction it ends.
+ */
+private val ptzScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+private val ptzLock = Mutex()
+private const val PTZ_SEND_TIMEOUT_MS = 5_000L
+
+private fun ptzSend(st: V720Stream, dir: Int, onError: ((Throwable) -> Unit)? = null) {
+    ptzScope.launch(start = CoroutineStart.UNDISPATCHED) {
+        ptzLock.withLock {
+            runCatchingCancellable { withTimeout(PTZ_SEND_TIMEOUT_MS) { st.command(V720Commands.ptz(dir)) } }
+                .onFailure { e -> onError?.invoke(e) }
+        }
+    }
+}
+
+/** D-pad: press sends the direction, release (or cancellation) sends stop (`motorState` 0), as the vendor app does. */
 @Composable
-private fun PtzPad(enabled: Boolean, send: (Int) -> Unit) {
+private fun PtzPad(enabled: Boolean, onPress: (Int) -> Unit, onRelease: () -> Unit) {
     @Composable
     fun Key(icon: androidx.compose.ui.graphics.vector.ImageVector, desc: String, dir: Int) {
         Surface(
             Modifier.size(44.dp).pointerInput(enabled, dir) {
                 if (!enabled) return@pointerInput
-                detectTapGestures(onPress = { send(dir); try { tryAwaitRelease() } finally { send(V720Commands.PTZ_STOP) } })
+                detectTapGestures(onPress = { onPress(dir); try { tryAwaitRelease() } finally { onRelease() } })
             },
             shape = RoundedCornerShape(12.dp), color = if (enabled) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceVariant,
         ) { androidx.compose.foundation.layout.Box(Modifier.size(44.dp), contentAlignment = Alignment.Center) { Icon(icon, desc) } }
@@ -358,6 +396,14 @@ private fun V720WifiDialog(stream: V720Stream, arabic: Boolean, onDismiss: () ->
     var ssid by remember { mutableStateOf("") }
     var pass by remember { mutableStateOf("") }
     var confirming by remember { mutableStateOf(false) }
+    val ssidError = when {
+        ssid.isEmpty() -> null // nothing typed yet: the disabled button says enough
+        !V720Commands.isValidSsid(ssid) -> if (arabic) "اسم الشبكة يجب ألا يتجاوز 32 بايت" else "Network name must be at most 32 bytes"
+        else -> null
+    }
+    val passError = if (V720Commands.isValidWifiPassword(pass)) null
+        else if (arabic) "كلمة المرور: فارغة أو من 8 إلى 36 حرفاً" else "Password: empty, or 8 to 36 characters"
+    val credentialsValid = V720Commands.isValidSsid(ssid) && V720Commands.isValidWifiPassword(pass)
     val scope = rememberCoroutineScope()
     LaunchedEffect(scanTick) {
         scanning = true; scanError = null
@@ -377,7 +423,7 @@ private fun V720WifiDialog(stream: V720Stream, arabic: Boolean, onDismiss: () ->
                 )
             },
             confirmButton = {
-                TextButton(onClick = {
+                TextButton(enabled = credentialsValid, onClick = {
                     confirming = false
                     scope.launch {
                         runCatchingCancellable { stream.command(com.homecore.smarthome.integration.camera.v720.V720Commands.setWifi(ssid, pass)) }
@@ -412,10 +458,20 @@ private fun V720WifiDialog(stream: V720Stream, arabic: Boolean, onDismiss: () ->
                         AssistChip(onClick = { ssid = n.ssid }, label = { Text(n.ssid + (n.signal?.let { " ($it)" } ?: "")) })
                     }
                 }
-                OutlinedTextField(ssid, { ssid = it }, label = { Text(if (arabic) "اسم الشبكة" else "Network name") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                 OutlinedTextField(
-                    pass, { pass = it }, label = { Text(if (arabic) "كلمة المرور" else "Password") }, singleLine = true,
+                    ssid, { ssid = it }, label = { Text(if (arabic) "اسم الشبكة" else "Network name") }, singleLine = true, modifier = Modifier.fillMaxWidth(),
+                    isError = ssidError != null, supportingText = ssidError?.let { e -> { Text(e) } },
+                )
+                OutlinedTextField(
+                    pass, { if (it.length <= V720Commands.PASSWORD_LENGTH.last) pass = it }, label = { Text(if (arabic) "كلمة المرور" else "Password") }, singleLine = true,
                     visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth(),
+                    isError = passError != null,
+                    supportingText = {
+                        Text(
+                            passError ?: if (arabic) "اتركها فارغة لشبكة مفتوحة، أو 8–36 حرفاً (حد الكاميرا؛ WPA يسمح حتى 63 لكن الأطول غير مضمون)"
+                            else "Leave empty for an open network, or 8–36 characters (the camera's limit; WPA allows up to 63, longer ones aren't known to work)",
+                        )
+                    },
                 )
                 Text(
                     if (arabic) "ملاحظة: الكاميرا ستغادر وضع AP." else "Note: the camera will leave AP mode.",
@@ -423,7 +479,7 @@ private fun V720WifiDialog(stream: V720Stream, arabic: Boolean, onDismiss: () ->
                 )
             }
         },
-        confirmButton = { TextButton(enabled = ssid.isNotBlank(), onClick = { confirming = true }) { Text(if (arabic) "متابعة" else "Continue") } },
+        confirmButton = { TextButton(enabled = credentialsValid, onClick = { confirming = true }) { Text(if (arabic) "متابعة" else "Continue") } },
         dismissButton = { TextButton(onClick = onDismiss) { Text(if (arabic) "إلغاء" else "Cancel") } },
     )
 }
@@ -436,11 +492,16 @@ private fun V720ApPasswordDialog(arabic: Boolean, onDismiss: () -> Unit, onSet: 
         title = { Text(if (arabic) "كلمة مرور نقطة اتصال الكاميرا" else "Camera hotspot password") },
         text = {
             OutlinedTextField(
-                pwd, { pwd = it }, singleLine = true, label = { Text(if (arabic) "كلمة المرور الجديدة (8 أحرف على الأقل)" else "New password (min 8 characters)") },
+                pwd, { if (it.length <= V720Commands.PASSWORD_LENGTH.last) pwd = it }, singleLine = true,
+                label = { Text(if (arabic) "كلمة المرور الجديدة (8–36 حرفاً)" else "New password (8–36 characters)") },
                 visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth(),
+                isError = pwd.isNotEmpty() && !V720Commands.isValidApPassword(pwd),
+                supportingText = {
+                    Text(if (arabic) "${pwd.length}/36 — الحد الأدنى 8 أحرف" else "${pwd.length}/36 — at least 8 characters")
+                },
             )
         },
-        confirmButton = { TextButton(enabled = pwd.length >= 8, onClick = { onSet(pwd) }) { Text(if (arabic) "متابعة" else "Continue") } },
+        confirmButton = { TextButton(enabled = V720Commands.isValidApPassword(pwd), onClick = { onSet(pwd) }) { Text(if (arabic) "متابعة" else "Continue") } },
         dismissButton = { TextButton(onClick = onDismiss) { Text(if (arabic) "إلغاء" else "Cancel") } },
     )
 }

@@ -13,6 +13,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -30,6 +31,7 @@ import com.homecore.smarthome.integration.camera.v720.ALaw
 import com.homecore.smarthome.integration.camera.v720.V720Stream
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
@@ -65,7 +67,8 @@ class TalkController(private val scope: CoroutineScope, private val stream: () -
         if (job != null) return
         val st = stream() ?: run { issue = TalkIssue.OFFLINE; return }
         talking = true; issue = null; detail = null
-        job = scope.launch {
+        // LAZY: [job] is assigned before the body can run, so the finally below always sees its own job.
+        val j = scope.launch(start = CoroutineStart.LAZY) {
             try {
                 micChunks().collect { pcm -> st.sendTalkFrame(ALaw.encodePcm16le(pcm)) }
             } catch (e: CancellationException) {
@@ -74,8 +77,13 @@ class TalkController(private val scope: CoroutineScope, private val stream: () -
                 issue = TalkIssue.NO_MIC
             } catch (e: Throwable) {
                 issue = TalkIssue.FAILED; detail = e.message
+            } finally {
+                // Mic gone, send failed or cancelled: never leave the button stuck on "talking". A newer start() owns its own job.
+                if (job === coroutineContext[Job]) { job = null; talking = false }
             }
         }
+        job = j
+        j.start()
     }
 
     fun stop() {
@@ -97,10 +105,14 @@ fun Modifier.holdToTalk(talk: TalkController, enabled: Boolean = true): Modifier
     if (!enabled) return@pointerInput
     detectTapGestures(onPress = {
         if (!talk.prepare()) return@detectTapGestures
-        coroutineScope {
-            val starter = launch { delay(TALK_HOLD_MS); talk.start() }
-            tryAwaitRelease()
-            starter.cancel()
+        try {
+            coroutineScope {
+                val starter = launch { delay(TALK_HOLD_MS); talk.start() }
+                tryAwaitRelease()
+                starter.cancel()
+            }
+        } finally {
+            // Also runs when the gesture is cancelled (pointerInput restarts because `enabled` flipped, or the node leaves).
             talk.stop()
         }
     })
@@ -119,6 +131,8 @@ fun TalkController.issueText(arabic: Boolean): String? = when (issue) {
 /** Hold-to-talk mic button. Red while talking. */
 @Composable
 fun HoldToTalkButton(talk: TalkController, arabic: Boolean, modifier: Modifier = Modifier, enabled: Boolean = true, compact: Boolean = false) {
+    // Disabled mid-press (camera went offline, …): end the talk session rather than keep the mic open.
+    LaunchedEffect(talk, enabled) { if (!enabled && talk.talking) talk.stop() }
     val label = if (talk.talking) (if (arabic) "جارٍ التحدث…" else "Talking…") else (if (arabic) "اضغط مطولاً للتحدث" else "Hold to talk")
     Surface(
         modifier.holdToTalk(talk, enabled).semantics { contentDescription = label },

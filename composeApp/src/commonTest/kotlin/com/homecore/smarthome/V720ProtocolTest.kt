@@ -501,7 +501,7 @@ class V720ProtocolTest {
         assertEquals("""{"code":502,"content":{"code":224,"devTarget":"$id"}}""", json(V720Commands.powerOff()))
         assertEquals("""{"code":502,"content":{"code":223,"devTarget":"$id"}}""", json(V720Commands.battery()))
         assertEquals("""{"code":502,"content":{"code":211,"devTarget":"$id"}}""", json(V720Commands.wifiScan()))
-        assertEquals("""{"code":502,"content":{"code":204,"devTarget":"$id","p":"pw d","s":"Home"}}""", json(V720Commands.setWifi("Home", "pw d")))
+        assertEquals("""{"code":502,"content":{"code":204,"devTarget":"$id","p":"pw d1234","s":"Home"}}""", json(V720Commands.setWifi("Home", "pw d1234")))
         assertEquals("""{"code":502,"content":{"code":221,"devTarget":"$id","setApPwd":"12345678"}}""", json(V720Commands.setApPassword("12345678")))
         assertEquals("""{"code":502,"content":{"code":208,"devTarget":"$id"}}""", json(V720Commands.switchToAp()))
         assertEquals("""{"code":502,"content":{"camId":1,"code":222,"devTarget":"$id"}}""", json(V720Commands.selectCamera(1)))
@@ -514,6 +514,35 @@ class V720ProtocolTest {
         assertEquals("""{"code":502,"content":{"code":2,"devTarget":"$id"}}""", V720Messages.startLive(id, V720LiveMode.VIDEO_ONLY).payload.decodeToString())
         assertEquals("""{"code":502,"content":{"code":3,"devTarget":"$id"}}""", V720Messages.startLive(id).payload.decodeToString())
         assertContentEquals(header(json(V720Commands.ptz(1)).length, 0) + json(V720Commands.ptz(1)).encodeToByteArray(), V720Messages.command(id, V720Commands.ptz(1)).encode())
+    }
+
+    @Test
+    fun validatesWifiAndHotspotCredentials() {
+        val id = "22000C013F96"
+        fun json(c: com.homecore.smarthome.integration.camera.v720.V720Command) = V720Messages.command(id, c).payload.decodeToString()
+        // Open network: empty password is allowed.
+        assertEquals("""{"code":502,"content":{"code":204,"devTarget":"$id","p":"","s":"Cafe"}}""", json(V720Commands.setWifi("Cafe", "")))
+        // SSID: 1..32 UTF-8 bytes (an Arabic letter is 2 bytes).
+        assertTrue(V720Commands.isValidSsid("a".repeat(32)))
+        assertFalse(V720Commands.isValidSsid("a".repeat(33)))
+        assertFalse(V720Commands.isValidSsid(""))
+        assertTrue(V720Commands.isValidSsid("ب".repeat(16)))
+        assertFalse(V720Commands.isValidSsid("ب".repeat(17)))
+        assertFailsWith<IllegalArgumentException> { V720Commands.setWifi("", "12345678") }
+        assertFailsWith<IllegalArgumentException> { V720Commands.setWifi("a".repeat(33), "12345678") }
+        // Password: empty or 8..36.
+        V720Commands.setWifi("Home", "12345678"); V720Commands.setWifi("Home", "x".repeat(36))
+        assertFailsWith<IllegalArgumentException> { V720Commands.setWifi("Home", "1234567") }
+        assertFailsWith<IllegalArgumentException> { V720Commands.setWifi("Home", "x".repeat(37)) }
+        assertTrue(V720Commands.isValidWifiPassword("") && !V720Commands.isValidWifiPassword("short"))
+        // Hotspot password: 8..36, never empty.
+        V720Commands.setApPassword("x".repeat(36))
+        assertFailsWith<IllegalArgumentException> { V720Commands.setApPassword("") }
+        assertFailsWith<IllegalArgumentException> { V720Commands.setApPassword("1234567") }
+        assertFailsWith<IllegalArgumentException> { V720Commands.setApPassword("x".repeat(37)) }
+        // SD format goes through the 502 wrapper (vendor AP builder -> sendApCommand) and ends the session.
+        assertTrue(V720Commands.sdFormat().ends)
+        assertEquals("""{"code":502,"content":{"code":207,"devTarget":"$id"}}""", json(V720Commands.sdFormat()))
     }
 
     @Test

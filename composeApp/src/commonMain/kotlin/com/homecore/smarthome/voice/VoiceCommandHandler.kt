@@ -5,6 +5,7 @@ import com.homecore.smarthome.model.DeviceCommand
 import com.homecore.smarthome.model.DeviceType
 import com.homecore.smarthome.model.RoomId
 import com.homecore.smarthome.model.SmartDevice
+import com.homecore.smarthome.model.smartHomeOnly
 import com.homecore.smarthome.model.SmartScene
 import com.homecore.smarthome.repository.SmartHomeRepository
 
@@ -25,7 +26,7 @@ data class VoiceResult(val success: Boolean, val message: String, val intent: Vo
 class VoiceCommandHandler {
 
     suspend fun execute(text: String, repository: SmartHomeRepository, arabic: Boolean): VoiceResult {
-        val intent = parse(text, repository.devices.value, repository.scenes.value)
+        val intent = parse(text, repository.devices.value.smartHomeOnly(), repository.scenes.value)
         return when (intent) {
             is VoiceIntent.Unknown -> VoiceResult(false, if (arabic) "لم أفهم الأمر: \"$text\"" else "Sorry, I didn't understand \"$text\"", intent)
             is VoiceIntent.RunScene -> repository.runScene(intent.scene.id).fold(

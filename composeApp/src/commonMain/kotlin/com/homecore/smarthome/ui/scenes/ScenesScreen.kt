@@ -67,7 +67,7 @@ fun ScenesScreen(vm: SmartHomeViewModel, arabic: Boolean, expanded: Boolean) {
     val s = LocalStrings.current
     val scenes by vm.scenes.collectAsState()
     val rules by vm.automations.collectAsState()
-    val devices by vm.devices.collectAsState()
+    val devices by vm.smartDevices.collectAsState()
     var editing by remember { mutableStateOf<AutomationRule?>(null) }
     var creating by remember { mutableStateOf(false) }
     val editable by vm.supportsEditing.collectAsState()

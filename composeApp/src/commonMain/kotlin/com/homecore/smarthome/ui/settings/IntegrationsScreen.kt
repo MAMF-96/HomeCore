@@ -166,6 +166,53 @@ fun IntegrationsScreen(vm: SmartHomeViewModel, arabic: Boolean, onBack: () -> Un
     }
 }
 
+/** The camera kinds the Cameras tab offers when adding: IP camera, V720 and PV. */
+val CAMERA_INTEGRATION_KINDS = listOf(IntegrationKind.CAMERA, IntegrationKind.V720, IntegrationKind.PV_NOVATEK)
+
+/** Cameras tab "Add camera": pick one of [CAMERA_INTEGRATION_KINDS], then the usual integration form. */
+@Composable
+fun AddCameraFlow(vm: SmartHomeViewModel, arabic: Boolean, onDismiss: () -> Unit) {
+    var kind by remember { mutableStateOf<IntegrationKind?>(null) }
+    val k = kind
+    if (k != null) {
+        IntegrationDialog(
+            initial = IntegrationConfig("", k, if (arabic) k.labelAr else k.label, k.defaultHost),
+            arabic = arabic,
+            onSave = { vm.addIntegration(it); onDismiss() },
+            onDismiss = onDismiss,
+        )
+        return
+    }
+    androidx.compose.ui.window.Dialog(onDismissRequest = onDismiss) {
+        GlassPanel(Modifier.fillMaxWidth(), strong = true, contentPadding = 16.dp) {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(if (arabic) "إضافة كاميرا" else "Add a camera", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                CAMERA_INTEGRATION_KINDS.forEach { c ->
+                    Row(
+                        Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).clickable { kind = c }.padding(vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        KindBadge(c)
+                        Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
+                            Text(if (arabic) c.labelAr else c.label, fontWeight = FontWeight.SemiBold)
+                            Text(
+                                when {
+                                    arabic && c == IntegrationKind.CAMERA -> "كاميرات Wi-Fi تدعم ONVIF أو RTSP أو MJPEG أو اللقطات"
+                                    arabic && c == IntegrationKind.V720 -> "كاميرات A9 / Naxclow الصغيرة عبر نقطة الاتصال الخاصة بها"
+                                    arabic && c == IntegrationKind.PV_NOVATEK -> "كاميرات LawMate PV عبر شبكة Wi-Fi الخاصة بها"
+                                    else -> c.blurb
+                                },
+                                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                }
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) { TextButton(onClick = onDismiss) { Text(if (arabic) "إلغاء" else "Cancel") } }
+            }
+        }
+    }
+}
+
 @Composable
 private fun KindBadge(k: IntegrationKind) {
     Box(Modifier.size(40.dp).clip(CircleShape).background(k.color().copy(alpha = 0.2f)), contentAlignment = Alignment.Center) {
@@ -200,7 +247,7 @@ private fun IntegrationRow(st: IntegrationStatus, arabic: Boolean, vm: SmartHome
 }
 
 @Composable
-private fun IntegrationDialog(initial: IntegrationConfig, arabic: Boolean, onSave: (IntegrationConfig) -> Unit, onDismiss: () -> Unit) {
+internal fun IntegrationDialog(initial: IntegrationConfig, arabic: Boolean, onSave: (IntegrationConfig) -> Unit, onDismiss: () -> Unit) {
     var name by remember { mutableStateOf(initial.name) }
     var host by remember { mutableStateOf(initial.host) }
     var port by remember { mutableStateOf(initial.port.toString()) }

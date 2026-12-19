@@ -2,8 +2,8 @@ package com.homecore.smarthome.ui.camera
 
 import com.homecore.smarthome.integration.camera.v720.V720
 import kotlinx.coroutines.CoroutineDispatcher
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.InternalCoroutinesApi
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
@@ -14,6 +14,8 @@ import kotlinx.coroutines.flow.flowOn
 interface MicCapture {
     /** Fills up to [len] bytes at [off]; blocks until some are available. Returns the count, or -1 when the device is gone. */
     fun read(buf: ByteArray, off: Int, len: Int): Int
+    /** Called from another thread on cancellation: makes a [read] that is blocked return promptly. Safe after [close]. */
+    fun abort() {}
     fun close()
 }
 
@@ -35,9 +37,11 @@ expect fun requestMicPermission()
  */
 expect fun openMicCapture(): MicCapture?
 
-/** Own single thread for blocking mic reads: the speaker's [audioDispatcher] must never wait behind (or block) them. */
-@OptIn(ExperimentalCoroutinesApi::class)
-private val micDispatcher: CoroutineDispatcher = Dispatchers.Default.limitedParallelism(1)
+/**
+ * Dispatcher for blocking mic reads: a one-thread view of `Dispatchers.IO` where it exists (Android, desktop, iOS), so a
+ * blocked read never starves `Dispatchers.Default` or the speaker's [audioDispatcher]. `Dispatchers.Default` on wasm.
+ */
+internal expect val micDispatcher: CoroutineDispatcher
 
 class MicUnavailableException(message: String) : Exception(message)
 
@@ -45,8 +49,11 @@ class MicUnavailableException(message: String) : Exception(message)
  * Microphone as [V720.TALK_PCM_BYTES]-byte PCM chunks (80 ms each), paced by the device in real time. Opens on collection,
  * closes on cancellation. Reads block, so they run on a dedicated thread.
  */
+@OptIn(InternalCoroutinesApi::class) // invokeOnCompletion(onCancelling): the only hook that runs while the read still blocks
 fun micChunks(open: () -> MicCapture? = ::openMicCapture): Flow<ByteArray> = flow {
     val mic = open() ?: throw MicUnavailableException("Microphone unavailable")
+    // Cancellation can't interrupt a blocking read on this thread: unblock it from the cancelling thread.
+    val abortHandle = currentCoroutineContext()[Job]?.invokeOnCompletion(onCancelling = true) { runCatching { mic.abort() } }
     try {
         val buf = ByteArray(V720.TALK_PCM_BYTES)
         while (true) {
@@ -54,12 +61,14 @@ fun micChunks(open: () -> MicCapture? = ::openMicCapture): Flow<ByteArray> = flo
             while (got < buf.size) {
                 currentCoroutineContext().ensureActive()
                 val n = mic.read(buf, got, buf.size - got)
-                if (n < 0) return@flow
+                currentCoroutineContext().ensureActive() // an abort()ed read returns early: don't report that as a failure
+                if (n < 0) throw MicUnavailableException("Microphone stopped delivering audio")
                 got += n
             }
             emit(buf.copyOf())
         }
     } finally {
+        abortHandle?.dispose()
         mic.close()
     }
 }.flowOn(micDispatcher)
