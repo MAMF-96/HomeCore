@@ -103,6 +103,7 @@ fun App(container: AppContainer) {
             com.homecore.smarthome.ui.camera.LocalCameraHttpClient provides container.lanHttpClient,
         ) {
             AmbientBackground {
+                com.homecore.smarthome.ui.discovery.CameraDiscoveryEffects(container)
                 BoxWithConstraints(
                     Modifier.fillMaxSize().onPreviewKeyEvent {
                         // Ctrl/Cmd + K opens the command palette (desktop keyboard shortcut).

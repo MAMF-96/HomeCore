@@ -79,7 +79,8 @@ private class PosixTempFile(private val path: String) : TempMediaFile {
     override fun append(b: ByteArray, off: Int, len: Int) {
         if (len <= 0) return
         fseek(f, 0, SEEK_END)
-        b.usePinned { pin -> fwrite(pin.addressOf(off), 1u, len.toULong(), f) }
+        val written = b.usePinned { pin -> fwrite(pin.addressOf(off), 1u, len.toULong(), f).toLong() }
+        if (written != len.toLong()) error("Write failed (disk full?)")
         this.len += len
     }
     override fun readAll(block: (ByteArray, Int) -> Unit) {

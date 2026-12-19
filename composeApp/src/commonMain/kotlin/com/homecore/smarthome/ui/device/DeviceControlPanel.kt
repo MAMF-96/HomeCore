@@ -25,6 +25,7 @@ import androidx.compose.material.icons.rounded.SdCard
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
 import com.homecore.smarthome.ui.camera.nativeVideoSupported
 import com.homecore.smarthome.ui.camera.pcmPlaybackSupported
@@ -498,7 +499,8 @@ private fun CameraControls(d: SmartDevice, vm: SmartHomeViewModel, arabic: Boole
     }
     fun toggleRecord() {
         val f = feed ?: return
-        if (recorder.recording) scope.launch { notice = recorder.stop().toNotice(arabic, recordingText) }
+        // stop() runs on captureScope so leaving the screen mid-save can't cancel it half-way.
+        if (recorder.recording) scope.launch { notice = captureScope.async { recorder.stop() }.await().toNotice(arabic, recordingText) }
         else recorder.start(f, name) { r -> notice = r.toNotice(arabic, recordingText) }
     }
 

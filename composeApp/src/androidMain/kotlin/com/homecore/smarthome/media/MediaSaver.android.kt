@@ -2,6 +2,8 @@ package com.homecore.smarthome.media
 
 import android.Manifest
 import android.annotation.SuppressLint
+import android.content.ContentResolver
+import android.content.ContentUris
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
@@ -9,6 +11,7 @@ import android.content.pm.PackageManager
 import android.media.MediaScannerConnection
 import android.net.Uri
 import android.os.Build
+import android.os.Bundle
 import android.os.Environment
 import android.provider.MediaStore
 import kotlinx.coroutines.Dispatchers
@@ -38,7 +41,33 @@ actual object MediaSaver {
     actual suspend fun saveVideo(fileName: String, mime: String, write: ((ByteArray, Int, Int) -> Unit) -> Unit): SavedMedia =
         save(fileName, mime, Environment.DIRECTORY_MOVIES) { os -> write { b, o, n -> os.write(b, o, n) } }
 
+    private val swept = java.util.concurrent.atomic.AtomicBoolean(false)
+
+    /** Rows left pending by a crash mid-save (API 29+), in our own folders only. */
+    private fun sweepPending() {
+        if (Build.VERSION.SDK_INT < 29 || !swept.compareAndSet(false, true)) return
+        runCatching {
+            val resolver = ctx.contentResolver
+            for ((collection, dirType) in listOf(
+                MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY) to Environment.DIRECTORY_PICTURES,
+                MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY) to Environment.DIRECTORY_MOVIES,
+            )) {
+                val pendingQuery = Bundle().apply {
+                    putInt(MediaStore.QUERY_ARG_MATCH_PENDING, MediaStore.MATCH_ONLY)
+                    putString(ContentResolver.QUERY_ARG_SQL_SELECTION, "${MediaStore.MediaColumns.RELATIVE_PATH} LIKE ?")
+                    putStringArray(ContentResolver.QUERY_ARG_SQL_SELECTION_ARGS, arrayOf("$dirType/HomeCore%"))
+                }
+                val ids = mutableListOf<Long>()
+                resolver.query(collection, arrayOf(MediaStore.MediaColumns._ID), pendingQuery, null)?.use { c ->
+                    while (c.moveToNext()) ids += c.getLong(0)
+                }
+                ids.forEach { resolver.delete(ContentUris.withAppendedId(collection, it), null, null) }
+            }
+        }
+    }
+
     private suspend fun save(name: String, mime: String, dirType: String, body: (OutputStream) -> Unit): SavedMedia = withContext(Dispatchers.IO) {
+        sweepPending()
         if (Build.VERSION.SDK_INT >= 29) {
             val collection = if (dirType == Environment.DIRECTORY_PICTURES) MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
             else MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)

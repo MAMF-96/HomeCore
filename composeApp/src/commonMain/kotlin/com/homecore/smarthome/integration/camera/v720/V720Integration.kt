@@ -10,6 +10,8 @@ import com.homecore.smarthome.integration.int
 import com.homecore.smarthome.integration.net.TcpConnection
 import com.homecore.smarthome.integration.net.TcpConnector
 import com.homecore.smarthome.integration.str
+import com.homecore.smarthome.media.MediaSaver
+import com.homecore.smarthome.media.TempMediaFile
 import com.homecore.smarthome.model.CameraAction
 import com.homecore.smarthome.model.CameraStreamKind
 import com.homecore.smarthome.model.DeviceCommand
@@ -84,7 +86,15 @@ data class V720SdState(val present: Boolean? = null, val recording: Boolean? = n
 
 sealed interface V720SdTransfer {
     data class Progress(val received: Long, val total: Long?) : V720SdTransfer
-    class Done(val file: V720SdFile, val bytes: ByteArray) : V720SdTransfer
+    /** The downloaded file, streamed into [temp]; the receiver owns it and must [TempMediaFile.delete] it when done. */
+    class Done(val file: V720SdFile, val temp: TempMediaFile) : V720SdTransfer {
+        /** Whole file in memory (tests / small files only). */
+        fun readBytes(): ByteArray {
+            var out = ByteArray(temp.size.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()); var at = 0
+            temp.readAll { b, n -> b.copyInto(out, at, 0, n); at += n }
+            return if (at == out.size) out else out.copyOf(at)
+        }
+    }
 }
 
 /**
@@ -255,35 +265,37 @@ class V720Integration(
             val started = s.sdRequest(V720Messages.sdStartStream(s.target, file), V720.CODE_SD_START_STREAM_RSP)
             if (V720Sd.status(started) != V720.STATUS_OK) error("Camera refused the download (status ${V720Sd.status(started)})")
             log(LogDirection.OUT, "${config.name}: SD download ${file.path} ($size B)")
-            var out = ByteArray(size.coerceAtMost(MAX_SD_FILE).toInt())
-            var got = 0
+            // Chunks stream into a temp file (nothing is allocated from the camera-announced size); MAX_SD_FILE only guards the stream.
+            val temp = MediaSaver.newTempFile()
+            var got = 0L
             var lastEmit = 0L
             try {
-                while (got < size) {
-                    // Python (`v720_ap.get_file`) reads until the socket goes quiet; we stop at the announced size,
-                    // on a 411 stream-end, or after [sdIdleTimeoutMs] of silence.
-                    val p = withTimeoutOrNull(sdIdleTimeoutMs) {
-                        s.sdNext { it.cmd == V720.CMD_AVI || it.json()?.int("code") == V720.CODE_SD_STREAM_END }
-                    } ?: if (got > 0) break else error("Camera sent no data")
-                    if (p.cmd != V720.CMD_AVI) break
-                    if (got + p.payload.size > out.size) {
+                try {
+                    while (got < size) {
+                        // Python (`v720_ap.get_file`) reads until the socket goes quiet; we stop at the announced size,
+                        // on a 411 stream-end, or after [sdIdleTimeoutMs] of silence.
+                        val p = withTimeoutOrNull(sdIdleTimeoutMs) {
+                            s.sdNext { it.cmd == V720.CMD_AVI || it.json()?.int("code") == V720.CODE_SD_STREAM_END }
+                        } ?: if (got > 0) break else error("Camera sent no data")
+                        if (p.cmd != V720.CMD_AVI) break
                         if (got + p.payload.size > MAX_SD_FILE) error("File too large")
-                        out = out.copyOf(maxOf(out.size * 2, got + p.payload.size))
+                        temp.append(p.payload, 0, p.payload.size)
+                        got += p.payload.size
+                        val now = currentTimeMillis()
+                        if (now - lastEmit > 200) { lastEmit = now; emit(V720SdTransfer.Progress(got, size)) }
                     }
-                    p.payload.copyInto(out, got)
-                    got += p.payload.size
-                    val now = currentTimeMillis()
-                    if (now - lastEmit > 200) { lastEmit = now; emit(V720SdTransfer.Progress(got.toLong(), size)) }
+                } finally {
+                    withContext(NonCancellable) {
+                        runCatching { s.write(V720Messages.sdStopStream(s.target)) }
+                        withTimeoutOrNull(2_000) { s.sdNext { it.json()?.int("code") == V720.CODE_SD_STOP_STREAM_RSP } }
+                    }
                 }
-            } finally {
-                withContext(NonCancellable) {
-                    runCatching { s.write(V720Messages.sdStopStream(s.target)) }
-                    withTimeoutOrNull(2_000) { s.sdNext { it.json()?.int("code") == V720.CODE_SD_STOP_STREAM_RSP } }
-                }
+                emit(V720SdTransfer.Progress(got, size))
+                log(LogDirection.IN, "${config.name}: SD ${file.path} $got/$size B")
+                emit(V720SdTransfer.Done(file.copy(size = size), temp))
+            } catch (e: Throwable) {
+                temp.delete(); throw e
             }
-            emit(V720SdTransfer.Progress(got.toLong(), size))
-            log(LogDirection.IN, "${config.name}: SD ${file.path} $got/$size B")
-            emit(V720SdTransfer.Done(file.copy(size = size), if (got == out.size) out else out.copyOf(got)))
         }
     }
 

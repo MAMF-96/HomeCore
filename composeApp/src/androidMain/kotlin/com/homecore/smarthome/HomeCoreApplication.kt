@@ -9,6 +9,9 @@ class HomeCoreApplication : Application() {
     /** Activity registers itself here so the shared VoiceInput can ask for RECORD_AUDIO. */
     var micPermissionRequester: (() -> Unit)? = null
 
+    /** Same for POST_NOTIFICATIONS (Android 13+), used by the camera-discovery notifier. */
+    var notificationPermissionRequester: (() -> Unit)? = null
+
     val container: AppContainer by lazy {
         AppContainer(AndroidPlatformServices(this) { micPermissionRequester?.invoke() })
     }

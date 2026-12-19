@@ -20,7 +20,10 @@ actual object MediaSaver {
 
     actual suspend fun saveVideo(fileName: String, mime: String, write: ((ByteArray, Int, Int) -> Unit) -> Unit): SavedMedia {
         val mem = MemoryAppendStore()
-        write { b, o, n -> mem.append(b, o, n) }
+        write { b, o, n ->
+            if (mem.size + n > MAX_WEB_VIDEO) error("Video too large to save in the browser (limit 200 MB)")
+            mem.append(b, o, n)
+        }
         var all = ByteArray(0)
         mem.readAll { b, n -> all = b.copyOf(n) }
         return download(fileName, mime, all)
@@ -33,6 +36,8 @@ actual object MediaSaver {
     }
 
     actual fun open(media: SavedMedia): Boolean = false
+
+    private const val MAX_WEB_VIDEO = 200L * 1024 * 1024
 }
 
 private fun browserDownload(name: String, url: String): Unit =

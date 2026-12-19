@@ -435,7 +435,7 @@ class V720ProtocolTest {
             assertEquals(1 + files.count { it.date == 20230202 }, files.size)
             val transfers = integration.downloadSdFile(V720SdFile(20230202, 14, 21)).toList()
             val done = transfers.last() as V720SdTransfer.Done
-            assertContentEquals(sdFileBytes, done.bytes)
+            assertContentEquals(sdFileBytes, done.readBytes().also { done.temp.delete() })
             assertEquals(sdFileBytes.size.toLong(), done.file.size)
             assertTrue(transfers.first() is V720SdTransfer.Progress)
             val sent = generateSequence { toCam.tryReceive().getOrNull() }.mapNotNull { it.json() }.toList()

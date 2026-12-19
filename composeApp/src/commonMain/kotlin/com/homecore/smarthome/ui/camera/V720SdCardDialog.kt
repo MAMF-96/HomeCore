@@ -46,7 +46,8 @@ import com.homecore.smarthome.integration.camera.v720.V720SdTransfer
 import com.homecore.smarthome.integration.camera.v720.V720Stream
 import com.homecore.smarthome.media.MediaSaver
 import com.homecore.smarthome.media.captureFileName
-import com.homecore.smarthome.media.saveVideoBytes
+import com.homecore.smarthome.media.AVI_MIME
+import com.homecore.smarthome.integration.camera.runCatchingCancellable
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
@@ -82,7 +83,7 @@ fun V720SdCardDialog(stream: V720Stream, cameraName: String, arabic: Boolean, on
     LaunchedEffect(reload) {
         files = null; error = null
         try {
-            runCatching { stream.refreshSdStatus() }
+            runCatchingCancellable { stream.refreshSdStatus() }
             files = stream.listSdFiles()
         } catch (e: CancellationException) {
             throw e
@@ -100,7 +101,13 @@ fun V720SdCardDialog(stream: V720Stream, cameraName: String, arabic: Boolean, on
                     when (t) {
                         is V720SdTransfer.Progress -> progress = t
                         is V720SdTransfer.Done -> {
-                            val saved = runCatching { MediaSaver.saveVideoBytes(captureFileName(cameraName, "SD_${f.name}", "avi"), t.bytes) }
+                            val saved = try {
+                                runCatchingCancellable {
+                                    MediaSaver.saveVideo(captureFileName(cameraName, "SD_${f.name}", "avi"), AVI_MIME) { sink -> t.temp.readAll { b, n -> sink(b, 0, n) } }
+                                }
+                            } finally {
+                                t.temp.delete()
+                            }
                             onNotice(saved.toNotice(arabic, if (arabic) "التسجيل ${f.dateLabel} ${f.timeLabel}" else "Recording ${f.dateLabel} ${f.timeLabel}"))
                         }
                     }

@@ -42,3 +42,7 @@ class WebPlatformServices : PlatformServices {
     override val voiceInput: VoiceInput = WebVoiceInput()
     override val assistantIntents: AssistantIntentPublisher = NoOpAssistantIntents
 }
+
+actual fun createSystemNotifier(): SystemNotifier = NoOpSystemNotifier
+
+actual fun networkChanges(): kotlinx.coroutines.flow.Flow<String?> = kotlinx.coroutines.flow.emptyFlow()

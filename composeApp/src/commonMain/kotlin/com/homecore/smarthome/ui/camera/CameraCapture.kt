@@ -26,6 +26,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.homecore.smarthome.integration.camera.runCatchingCancellable
 import com.homecore.smarthome.integration.camera.v720.ALaw
 import com.homecore.smarthome.media.AVI_MIME
 import com.homecore.smarthome.media.AviMjpegWriter
@@ -34,7 +35,12 @@ import com.homecore.smarthome.media.SavedMedia
 import com.homecore.smarthome.media.TempMediaFile
 import com.homecore.smarthome.media.captureFileName
 import com.homecore.smarthome.platform.currentTimeMillis
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.flow.buffer
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
@@ -51,7 +57,7 @@ import kotlinx.datetime.TimeZone
 import kotlinx.datetime.toLocalDateTime
 
 /** Outlives the camera panel: a recording still in progress when the panel closes is finished and saved here. */
-internal val captureScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+internal val captureScope = CoroutineScope(SupervisorJob() + Dispatchers.Default + CoroutineExceptionHandler { _, _ -> /* never crash the app from a capture job */ })
 
 /** "20260105-163600" in local time. */
 fun captureStamp(): String {
@@ -87,51 +93,78 @@ class CameraRecorder {
     private var temp: TempMediaFile? = null
     private var writer: AviMjpegWriter? = null
     private var fileName = ""
+    private var lastResult: Result<SavedMedia>? = null
 
-    /** Starts recording; [onAutoStop] receives the result when the size limit ends the recording. */
+    /**
+     * Starts recording; [onAutoStop] receives the result when the size limit (or a write error such as a full disk)
+     * ends the recording. What was written before such an error is still saved when possible.
+     */
     fun start(feed: CameraFeed, cameraName: String, onAutoStop: (Result<SavedMedia>) -> Unit) {
         if (recording || saving || !feed.canRecord || !MediaSaver.supportsRecording) return
         val t = MediaSaver.newTempFile()
         val audio = feed.audio
         val w = AviMjpegWriter(t, withAudio = audio != null, audioSampleRate = ALaw.SAMPLE_RATE)
-        temp = t; writer = w; fileName = captureFileName(cameraName, captureStamp(), "avi")
+        temp = t; writer = w; fileName = captureFileName(cameraName, captureStamp(), "avi"); lastResult = null
         withAudio = audio != null
         startedAtMs = currentTimeMillis()
         recording = true
-        feed.latestJpeg?.let { w.addVideoFrame(it, startedAtMs) } // the picture on screen starts the clip
-        val video = feed.jpegs.map { RecEvent.Video(it, currentTimeMillis()) }
-        val events = if (audio != null) merge(video, audio.map { RecEvent.Audio(it) }) else video
+        var writeError: Throwable? = null
+        try {
+            feed.latestJpeg?.let { w.addVideoFrame(it, startedAtMs) } // the picture on screen starts the clip
+        } catch (e: Throwable) {
+            if (e is CancellationException) throw e
+            writeError = e
+        }
+        // Own buffered subscriptions (the shared flow drops the oldest frame for slow collectors).
+        val video = feed.jpegs.buffer(RECORDER_BUFFER).map { RecEvent.Video(it, currentTimeMillis()) }
+        val events = if (audio != null) merge(video, audio.buffer(RECORDER_BUFFER).map { RecEvent.Audio(it) }) else video
         job = captureScope.launch {
-            events.takeWhile { w.bytesWritten < AviMjpegWriter.MAX_BYTES }.collect { e ->
-                when (e) {
-                    is RecEvent.Video -> w.addVideoFrame(e.jpeg, e.at)
-                    is RecEvent.Audio -> w.addAudio(e.pcm)
+            try {
+                if (writeError == null) {
+                    events.takeWhile { w.bytesWritten < AviMjpegWriter.MAX_BYTES }.collect { e ->
+                        when (e) {
+                            is RecEvent.Video -> w.addVideoFrame(e.jpeg, e.at)
+                            is RecEvent.Audio -> w.addAudio(e.pcm)
+                        }
+                    }
                 }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                writeError = e
             }
-            // Only reached at the size limit (otherwise the collection runs until cancelled).
-            captureScope.launch { onAutoStop(stop()) }
+            // Only reached at the size limit or on a write error (otherwise the collection runs until cancelled).
+            captureScope.launch {
+                val r = stop()
+                val err = writeError
+                onAutoStop(if (err != null && r.isFailure) Result.failure(err) else r)
+            }
         }
     }
 
-    /** Ends the recording and saves it. */
+    /** Ends the recording and saves it. Safe to call twice: a second call returns the first call's result. */
     suspend fun stop(): Result<SavedMedia> = lock.withLock {
-        val j = job ?: return Result.failure(IllegalStateException("Not recording"))
+        val j = job ?: return lastResult ?: Result.failure(IllegalStateException("Not recording"))
         job = null
-        j.cancelAndJoin()
-        recording = false
-        saving = true
         val w = writer!!; val t = temp!!
+        writer = null; temp = null
         try {
-            runCatching {
+            j.cancelAndJoin()
+            recording = false
+            saving = true
+            runCatchingCancellable {
                 if (w.videoFrames == 0) error("No frames were recorded")
                 MediaSaver.saveVideo(fileName, AVI_MIME) { sink -> w.finish(sink) }
-            }
+            }.also { lastResult = it }
         } finally {
-            t.delete(); writer = null; temp = null
+            withContext(NonCancellable) { runCatching { t.delete() } }
+            recording = false
             saving = false
         }
     }
 }
+
+private const val RECORDER_BUFFER = 256
 
 /** mm:ss since [startMs], refreshed twice a second. */
 @Composable

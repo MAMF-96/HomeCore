@@ -247,6 +247,37 @@ class SmartHomeViewModel(private val c: AppContainer) : ViewModel() {
         _discovery.update { it.copy(pairing = null) }
     }
 
+    // ---- camera auto-discovery ------------------------------------------------------------
+    val foundCameras = c.cameraScanner.found
+    val cameraScanning = c.cameraScanner.scanning
+    val cameraLastScan = c.cameraScanner.lastScan
+    val cameraDiscovery = c.cameraDiscoveryStore.settings
+    private val _addingCamera = MutableStateFlow<String?>(null)
+    val addingCamera = _addingCamera.asStateFlow()
+
+    fun scanCamerasNow() { viewModelScope.launch { c.cameraScanner.scanNow(force = true) } }
+    fun setCameraAutoScan(on: Boolean) = c.cameraDiscoveryStore.setAutoScan(on)
+    fun setCameraScanInterval(minutes: Int) = c.cameraDiscoveryStore.setIntervalMinutes(minutes)
+    fun setCameraNotifications(on: Boolean) { c.cameraDiscoveryStore.setNotifications(on); if (on) c.systemNotifier.requestPermission() }
+    fun dismissFoundCamera(id: String) = c.cameraDiscoveryStore.dismiss(id)
+    fun resetDismissedCameras() = c.cameraDiscoveryStore.resetDismissed()
+
+    /** Adds a discovered camera through the normal pairing path, then opens it on Home. */
+    fun addFoundCamera(cam: com.homecore.smarthome.discovery.FoundCamera) {
+        if (_addingCamera.value != null) return
+        _addingCamera.value = cam.id
+        viewModelScope.launch {
+            val device = DiscoveredDevice(
+                id = cam.id, name = "${cam.kind.label} · ${cam.label}", type = com.homecore.smarthome.model.DeviceType.CAMERA,
+                protocol = com.homecore.smarthome.model.Protocol.WIFI, address = cam.pairAddress, signalDbm = -50,
+            )
+            repo.pair(device, RoomId.ALL)
+                .onSuccess { d -> haptics.success(); _tab.value = AppTab.HOME; _selectedId.value = d.id; _messages.send(UiMessage("${cam.label} ✓")) }
+                .onFailure { haptics.error(); _messages.send(UiMessage(it.message ?: "Pairing failed", true)) }
+            _addingCamera.value = null
+        }
+    }
+
     // ---- settings -------------------------------------------------------------------------
     // ---------------------------------------------------------------- Local Hub (standalone)
     val localIntegrations = c.localHubRepository.integrations

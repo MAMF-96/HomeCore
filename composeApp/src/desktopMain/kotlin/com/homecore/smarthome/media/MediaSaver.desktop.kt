@@ -18,7 +18,16 @@ actual object MediaSaver {
         return File(base, "$kind/HomeCore").apply { mkdirs() }
     }
 
-    actual fun newTempFile(): TempMediaFile = JvmTempFile(File.createTempFile("homecore-rec", ".movi"))
+    /** Dedicated scratch folder; leftovers from a crashed run are swept on first use. */
+    private val tempDir: File by lazy {
+        File(System.getProperty("java.io.tmpdir"), "homecore-media").apply {
+            mkdirs()
+            val cutoff = System.currentTimeMillis() - 60_000
+            listFiles()?.forEach { if (it.isFile && it.lastModified() < cutoff) it.delete() }
+        }
+    }
+
+    actual fun newTempFile(): TempMediaFile = JvmTempFile(File.createTempFile("homecore-rec", ".movi", tempDir))
 
     actual suspend fun savePhoto(fileName: String, jpeg: ByteArray): SavedMedia = withContext(Dispatchers.IO) {
         val f = unique(dir("Pictures"), fileName)

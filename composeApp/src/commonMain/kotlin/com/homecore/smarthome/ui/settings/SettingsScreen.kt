@@ -186,6 +186,8 @@ private fun SettingsMain(vm: SmartHomeViewModel, onOpenVoice: () -> Unit, onOpen
                 }
             }
 
+            if (com.homecore.smarthome.integration.net.platformSupportsLocalHub) CameraDiscoverySection(vm, arabic = lang == "ar")
+
             GlassPanel(Modifier.fillMaxWidth().clip(RoundedCornerShape(24.dp)).clickable(onClick = onOpenVoice)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Icon(Icons.Rounded.RecordVoiceOver, null, tint = MaterialTheme.colorScheme.primary)
@@ -221,6 +223,59 @@ private fun SettingsMain(vm: SmartHomeViewModel, onOpenVoice: () -> Unit, onOpen
             }
 
             AnimatedVisibility(dev) { DeveloperModeSection(vm) }
+        }
+    }
+}
+
+/** Settings → "Camera discovery": auto-scan toggle, interval, notifications, manual scan. */
+@Composable
+private fun CameraDiscoverySection(vm: SmartHomeViewModel, arabic: Boolean) {
+    val cfg by vm.cameraDiscovery.collectAsState()
+    val scanning by vm.cameraScanning.collectAsState()
+    val last by vm.cameraLastScan.collectAsState()
+    val found by vm.foundCameras.collectAsState()
+    SettingsCard(if (arabic) "اكتشاف الكاميرات" else "Camera discovery") {
+        SwitchRow(
+            if (arabic) "بحث تلقائي عن الكاميرات" else "Scan for cameras automatically",
+            if (arabic) "يبحث عند فتح التطبيق وعند تغيّر شبكة Wi-Fi وبشكل دوري، ويستثني الكاميرات المضافة والمتجاهلة."
+            else "On app start, when the Wi-Fi network changes, and periodically. Cameras you added or dismissed are skipped.",
+            cfg.autoScan, vm::setCameraAutoScan,
+        )
+        if (cfg.autoScan) {
+            Text(if (arabic) "الفاصل الزمني" else "Scan every", style = MaterialTheme.typography.labelLarge)
+            SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+                com.homecore.smarthome.discovery.CAMERA_SCAN_INTERVALS_MINUTES.forEachIndexed { i, m ->
+                    SegmentedButton(
+                        selected = cfg.intervalMinutes == m, onClick = { vm.setCameraScanInterval(m) },
+                        shape = SegmentedButtonDefaults.itemShape(i, com.homecore.smarthome.discovery.CAMERA_SCAN_INTERVALS_MINUTES.size),
+                    ) { Text(if (arabic) "$m د" else "$m min") }
+                }
+            }
+        }
+        SwitchRow(
+            if (arabic) "إشعار عند العثور على كاميرا جديدة" else "Notify me about new cameras",
+            if (arabic) "إشعار من النظام لكل كاميرا جديدة تظهر لأول مرة." else "A system notification the first time a camera shows up.",
+            cfg.notifications, vm::setCameraNotifications,
+        )
+        Text(
+            if (arabic) "يعمل البحث فقط أثناء تشغيل HomeCore (لا توجد خدمة في الخلفية)، لذا لن تصلك إشعارات والتطبيق مغلق."
+            else "Scanning only runs while HomeCore is running — there is no background service, so you won't be notified while the app is closed.",
+            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Button(onClick = vm::scanCamerasNow, enabled = !scanning) {
+                Text(if (scanning) (if (arabic) "جارٍ البحث…" else "Scanning…") else if (arabic) "ابحث الآن" else "Scan now")
+            }
+            Text(
+                (if (arabic) "آخر بحث: " else "Last scan: ") + (last?.let { com.homecore.smarthome.ui.discovery.formatClock(it) } ?: (if (arabic) "لم يتم بعد" else "not yet")) +
+                    " · " + (if (arabic) "${found.size} جديدة" else "${found.size} new"),
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        if (cfg.dismissed.isNotEmpty()) {
+            androidx.compose.material3.TextButton(onClick = vm::resetDismissedCameras) {
+                Text(if (arabic) "إظهار الكاميرات المتجاهلة (${cfg.dismissed.size})" else "Show dismissed cameras again (${cfg.dismissed.size})")
+            }
         }
     }
 }

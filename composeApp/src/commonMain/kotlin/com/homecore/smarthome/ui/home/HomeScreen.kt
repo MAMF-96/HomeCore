@@ -73,6 +73,7 @@ fun HomeScreen(vm: SmartHomeViewModel, arabic: Boolean, expanded: Boolean, voice
     val pending by vm.pendingDevices.collectAsState()
     val connection by vm.connection.collectAsState()
     val scenes by vm.scenes.collectAsState()
+    val foundCameras by vm.foundCameras.collectAsState()
 
     val activeCount = all.count { it.isOn && it.isControllable }
     val totalWatts = all.sumOf { it.powerWatts ?: 0.0 } + all.count { it.type.name == "LIGHT" && it.isOn } * 9.0 +
@@ -86,6 +87,9 @@ fun HomeScreen(vm: SmartHomeViewModel, arabic: Boolean, expanded: Boolean, voice
             verticalArrangement = Arrangement.spacedBy(12.dp),
             modifier = Modifier.fillMaxSize(),
         ) {
+            if (foundCameras.isNotEmpty()) item(span = { GridItemSpan(maxLineSpan) }) {
+                com.homecore.smarthome.ui.discovery.NewCamerasCard(vm, arabic)
+            }
             item(span = { GridItemSpan(maxLineSpan) }) {
                 HomeHero(
                     devices = all, arabic = arabic,

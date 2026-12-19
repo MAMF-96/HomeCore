@@ -25,6 +25,10 @@ import com.homecore.smarthome.model.AutomationRule
 import com.homecore.smarthome.model.AutomationTrigger
 import com.homecore.smarthome.model.DeviceCommand
 import com.homecore.smarthome.model.DeviceType
+import com.homecore.smarthome.model.DiscoveredDevice
+import com.homecore.smarthome.model.Protocol
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.stateIn
 import com.homecore.smarthome.model.IntegrationConfig
 import com.homecore.smarthome.model.IntegrationHealth
 import com.homecore.smarthome.model.IntegrationKind
@@ -168,7 +172,7 @@ class LocalHubLiveTest {
             println("✓ V720 SD: ${sdFiles.map { it.path }}")
             assertEquals(listOf("/20260105/16/38.avi", "/20260105/16/37.avi", "/20260105/16/36.avi", "/20260104/09/00.avi"), sdFiles.map { it.path })
             val sdDone = withTimeout(20_000) { v720.downloadSdFile(sdFiles.first()).toList().last() } as V720SdTransfer.Done
-            val avi = sdDone.bytes
+            val avi = sdDone.readBytes().also { sdDone.temp.delete() }
             assertEquals(sdDone.file.size, avi.size.toLong(), "downloaded the announced size")
             assertTrue(avi.size > 4096 * 2, "spans several 4096-byte chunks")
             assertEquals("RIFF", avi.copyOfRange(0, 4).decodeToString()); assertEquals("AVI ", avi.copyOfRange(8, 12).decodeToString())
@@ -275,6 +279,67 @@ class LocalHubLiveTest {
             scope.cancel()
             } finally {
                 // Never leave the temp java prefs node behind.
+                runCatching { prefs.removeNode(); prefs.flush() }
+            }
+        }
+    }
+
+    /** Auto-discovery against the simulator: ONVIF WS-Discovery camera on :8084 + V720 sim on :6123, both on loopback. */
+    @Test
+    fun cameraAutoScanFindsSimulatedCamerasAndSkipsAddedOnes() {
+        if (System.getenv("LOCAL_HUB_LIVE") != "1") return
+        runBlocking {
+            val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+            val http = HttpClient(CIO) { expectSuccess = false; install(HttpTimeout) { requestTimeoutMillis = 6_000 } }
+            val prefs = java.util.prefs.Preferences.userRoot().node("homecore-livetest-scan-${System.nanoTime()}")
+            try {
+                val storage = SettingsPreferencesStorage(PreferencesSettings(prefs))
+                val hub = LocalHubRepository(scope, DebugLogger(), storage, http) { }
+                hub.connect()
+                val sent = mutableListOf<Pair<String, String>>()
+                val notifier = object : com.homecore.smarthome.platform.SystemNotifier {
+                    override fun notify(title: String, body: String) { sent += title to body }
+                    override fun requestPermission() = Unit
+                }
+                val ints = hub.integrations.map { l -> l.map { it.config } }.stateIn(scope, kotlinx.coroutines.flow.SharingStarted.Eagerly, emptyList())
+                val detector = com.homecore.smarthome.discovery.LanCameraDetector(
+                    http,
+                    com.homecore.smarthome.discovery.CameraProbeOptions(
+                        scanSubnets = false, extraHosts = listOf("127.0.0.1"), httpPorts = listOf(8084), v720Gateway = null, onvifTimeoutMs = 2_000,
+                    ),
+                    localIp = { null },
+                )
+                val scanner = com.homecore.smarthome.discovery.CameraAutoScanner(scope, com.homecore.smarthome.discovery.CameraDiscoveryStore(storage), ints, detector, notifier)
+
+                val first = scanner.scanNow()
+                println("scan 1: " + first.joinToString { "${it.id} ${it.kind} :${it.port} [${it.detail}]" })
+                val cam = first.first { !it.isV720 }
+                val nax = first.first { it.isV720 }
+                assertEquals("camera://127.0.0.1", cam.id)
+                assertEquals(com.homecore.smarthome.discovery.FoundCameraKind.ONVIF, cam.kind)
+                assertEquals(8084, cam.port)
+                assertTrue(cam.detail.contains("MJPEG"), "HTTP probe agrees with WS-Discovery: ${cam.detail}")
+                assertEquals("v720://127.0.0.1", nax.id)
+                assertEquals(6123, nax.port)
+                assertTrue(nax.label.startsWith("Nax_"), nax.label)
+                assertEquals(1, sent.size, "one notification for the first sighting")
+
+                // Adding the V720 camera removes it from the offer; the ONVIF one stays.
+                hub.addIntegration(IntegrationConfig("", IntegrationKind.V720, "Nax Cam", "127.0.0.1", port = 6123))
+                withTimeout(5_000) { ints.first { l -> l.any { it.kind == IntegrationKind.V720 } } }
+                assertEquals(listOf("camera://127.0.0.1"), scanner.scanNow().map { it.id })
+                assertEquals(1, sent.size, "no new notification for already-announced cameras")
+
+                // "Add" path: pair through the same address the card uses; then nothing is left to offer.
+                val paired = hub.pair(DiscoveredDevice("c", "ONVIF · ${cam.label}", DeviceType.CAMERA, Protocol.WIFI, cam.pairAddress, -50), RoomId.ALL).getOrThrow()
+                assertEquals(DeviceType.CAMERA, paired.type)
+                withTimeout(5_000) { ints.first { l -> l.any { it.kind == IntegrationKind.CAMERA } } }
+                assertEquals(emptyList(), scanner.scanNow())
+                assertEquals(emptyList(), scanner.found.first { true })
+                println("✓ camera auto-scan: found ONVIF+V720 sims, excluded added ones, 1 notification")
+                hub.disconnect()
+            } finally {
+                scope.cancel()
                 runCatching { prefs.removeNode(); prefs.flush() }
             }
         }

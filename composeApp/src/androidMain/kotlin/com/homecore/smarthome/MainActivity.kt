@@ -2,6 +2,7 @@ package com.homecore.smarthome
 
 import android.Manifest
 import android.content.Intent
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
@@ -13,6 +14,7 @@ import com.homecore.smarthome.ui.App
 
 class MainActivity : ComponentActivity() {
     private val micPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { }
+    private val notificationPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge(
@@ -22,6 +24,9 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         val app = application as HomeCoreApplication
         app.micPermissionRequester = { micPermission.launch(Manifest.permission.RECORD_AUDIO) }
+        app.notificationPermissionRequester = {
+            if (Build.VERSION.SDK_INT >= 33) notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
         handleIntent(intent)
         setContent { App(app.container) }
     }
@@ -39,6 +44,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onDestroy() {
         (application as HomeCoreApplication).micPermissionRequester = null
+        (application as HomeCoreApplication).notificationPermissionRequester = null
         super.onDestroy()
     }
 }

@@ -18,6 +18,10 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.stateIn
 
 /** Manual DI graph. One instance per process (see platform entry points). */
 class AppContainer(
@@ -49,6 +53,26 @@ class AppContainer(
     }
     val localHubRepository = com.homecore.smarthome.repository.LocalHubRepository(
         appScope, logger, preferences, lanHttpClient, notify = { notifications.tryEmit(it) },
+    )
+
+    /** Finds cameras on the current Wi-Fi (Local Hub only; never runs in the browser) and offers them on Home. */
+    val cameraDiscoveryStore = com.homecore.smarthome.discovery.CameraDiscoveryStore(preferences)
+    val systemNotifier = com.homecore.smarthome.platform.createSystemNotifier()
+    val cameraScanner = com.homecore.smarthome.discovery.CameraAutoScanner(
+        scope = appScope,
+        store = cameraDiscoveryStore,
+        integrations = localHubRepository.integrations
+            .map { list -> list.map { it.config } }
+            .stateIn(appScope, SharingStarted.Eagerly, emptyList()),
+        detector = com.homecore.smarthome.discovery.LanCameraDetector(
+            http = lanHttpClient,
+            configuredHosts = { localHubRepository.integrations.value.map { it.config.host } },
+        ),
+        notifier = systemNotifier,
+        active = combine(preferences.hubConfig, preferences.isMockModeEnabled) { hub, mock ->
+            com.homecore.smarthome.integration.net.platformSupportsLocalHub && hub.backend == BackendType.LOCAL_HUB && !mock
+        },
+        arabic = { preferences.languageCode.value == "ar" },
     )
 
     val repository = DynamicSmartHomeRepository(
