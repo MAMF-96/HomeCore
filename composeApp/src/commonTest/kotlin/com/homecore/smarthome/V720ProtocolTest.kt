@@ -10,6 +10,13 @@ import com.homecore.smarthome.integration.camera.v720.V720Integration
 import com.homecore.smarthome.integration.camera.v720.V720Messages
 import com.homecore.smarthome.integration.camera.v720.V720Packet
 import com.homecore.smarthome.integration.camera.v720.V720StreamDecoder
+import com.homecore.smarthome.integration.camera.v720.V720Sd
+import com.homecore.smarthome.integration.camera.v720.V720SdFile
+import com.homecore.smarthome.integration.camera.v720.V720SdTransfer
+import com.homecore.smarthome.integration.camera.v720.V720Json
+import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.toList
+import kotlin.test.assertFalse
 import com.homecore.smarthome.integration.camera.v720.V720Streams
 import com.homecore.smarthome.integration.camera.v720.v720AudioPayload
 import com.homecore.smarthome.integration.net.TcpConnection
@@ -273,8 +280,10 @@ class V720ProtocolTest {
                     p.cmd == V720.CMD_LIVE_MOTION -> send(V720Packet(V720.CMD_LIVE_MOTION, forwardId = ByteArray(8)))
                     p.cmd == V720.CMD_HEARTBEAT -> send(V720Messages.heartbeat())
                     j?.get("code")?.jsonPrimitive?.int == 501 -> json("""{ "code":501, "target":"22000C013F96","status":200}""")
+                    j?.get("code")?.jsonPrimitive?.int in 400..408 -> fakeSd(j!!, ::send)
                     j?.get("code")?.jsonPrimitive?.int == 502 -> when ((j["content"] as JsonObject)["code"]!!.jsonPrimitive.int) {
-                        4 -> json("""{"code":502 , "target": "22000C013F96", "content": { "code": 4, "IrLed": 0, "devPower": 88, "mirrorFlip": 0 , "version": "202212011602" } }""")
+                        4 -> json("""{"code":502 , "target": "22000C013F96", "content": { "code": 4, "IrLed": 0, "devPower": 88, "mirrorFlip": 0 , "version": "202212011602", "sdDevStatus": 1 } }""")
+                        218 -> json("""{"code":502 ,"target": "22000C013F96", "content": { "code": 218 , "sdDevStatus":1}}""")
                         3 -> live = true
                         0 -> live = false
                     }
@@ -282,4 +291,173 @@ class V720ProtocolTest {
             }
         }
     }
+
+    // ---------------------------------------------------------------- SD card (codes/payloads from live-tcp.pcapng)
+
+    private val sdFileBytes: ByteArray = ByteArray(10_000) { (it * 7 + 3).toByte() }
+
+    /** Mirrors the real camera's SD replies in the reference capture (replies carry forwardId = devId[0..8]). */
+    private suspend fun fakeSd(j: JsonObject, send: suspend (V720Packet) -> Unit) {
+        val fwd = "22000C01".encodeToByteArray()
+        suspend fun reply(s: String) = send(V720Packet(V720.CMD_JSON, s.encodeToByteArray(), forwardId = fwd))
+        when (j["code"]!!.jsonPrimitive.int) {
+            400 -> reply("""{ "code":401 , "status": 200, "dateNum": 2,"devId": "22000C013F96","forwardId": "22000C013F96","dates":[20230201,20230202] } """)
+            402 -> {
+                val date = j["date"]!!.jsonPrimitive.int
+                val xml = if (date == 20230202) CAPTURE_XML else """<?xml version="1.0" encoding="utf-8"?>
+<video>
+    <catalogue date="20230201" hNumb="1">
+        <option hours="9" minBin="1"/>
+    </catalogue>
+</video>"""
+                reply("""{"code": 403,"status": 200, "date": $date , "fileSize": ${xml.length} , "devId": "22000C013F96","forwardId": "22000C013F96" } """)
+                send(V720Packet(V720.CMD_XML, xml.encodeToByteArray(), forwardId = fwd))
+            }
+            404 -> reply("""{"code": 405,"status": 200, "date": ${j["date"]} ,"hours": ${j["hours"]} ,"minute": ${j["minute"]}, "devId": "22000C013F96","forwardId": "22000C013F96", "fileSize": ${sdFileBytes.size} ,"fileName": "202302021421" } """)
+            406 -> {
+                reply("""{"code": 407, "status": 200}""")
+                var pkg = 1L
+                for (o in sdFileBytes.indices step 4096) {
+                    send(V720Packet(V720.CMD_AVI, sdFileBytes.copyOfRange(o, minOf(o + 4096, sdFileBytes.size)), msgFlag = 240, dealFlag = 155, forwardId = fwd, pkgId = pkg++))
+                }
+            }
+            408 -> reply("""{"code": 409, "fileName": "202302021421", "devId": "22000C013F96","forwardId": "22000C013F96"}""")
+        }
+    }
+
+    @Test
+    fun encodesSdRequestsAsTheVendorApp() {
+        fun json(p: V720Packet) = p.payload.decodeToString()
+        val f = V720SdFile(20230202, 14, 21)
+        assertEquals("""{"code":400,"target":"22000022A2AA"}""", json(V720Messages.sdDateList("22000022A2AA")))
+        assertEquals("""{"code":402,"date":20230202,"target":"22000022A2AA"}""", json(V720Messages.sdConfig("22000022A2AA", 20230202)))
+        assertEquals("""{"code":404,"date":20230202,"hours":14,"minute":21,"target":"22000022A2AA"}""", json(V720Messages.sdMediaInfo("22000022A2AA", f)))
+        assertEquals("""{"code":406,"date":20230202,"hours":14,"minute":21,"target":"22000022A2AA"}""", json(V720Messages.sdStartStream("22000022A2AA", f)))
+        assertEquals("""{"code":408,"target":"22000022A2AA"}""", json(V720Messages.sdStopStream("22000022A2AA")))
+        assertEquals("""{"code":502,"content":{"code":218,"devTarget":"22000022A2AA"}}""", json(V720Messages.sdStatus("22000022A2AA")))
+        assertEquals("/20230202/14/21.avi", f.path)
+        assertEquals("202302021421", f.name)
+    }
+
+    @Test
+    fun parsesSdRepliesFromCapture() {
+        val dates = V720Json.parseToJsonElement("""{ "code":401 , "status": 200, "dateNum": 5,"devId": "22000022A2AA","forwardId": "22000022A2AA","dates":[20230123,20230124,20230131,20230201,20230202] } """).jsonObject
+        assertEquals(listOf(20230202, 20230201, 20230131, 20230124, 20230123), V720Sd.parseDates(dates))
+
+        val files = V720Sd.parseCatalogue(CAPTURE_XML)
+        // hour 14: minBin 4194302 = bits 1..21; hour 13: 1152921496016912381; hour 12: 1152918206071963648.
+        val h14 = files.filter { it.hour == 14 }.map { it.minute }
+        assertEquals((21 downTo 1).toList(), h14)
+        assertEquals(files.first(), V720SdFile(20230202, 14, 21))
+        val h13 = files.filter { it.hour == 13 }.map { it.minute }.sorted()
+        assertEquals((0 until 60).filter { (1152921496016912381uL shr it) and 1uL == 1uL }, h13)
+        val h12 = files.filter { it.hour == 12 }.map { it.minute }.sorted()
+        assertEquals((0 until 64).filter { (1152918206071963648uL shr it) and 1uL == 1uL }, h12)
+        assertTrue(h12.isNotEmpty() && h12.all { it < 60 })
+        // Single <option> (Python's "hNumb == 1 → dict" case), empty catalogue, attributes in any order.
+        assertEquals(listOf(V720SdFile(20230201, 9, 3), V720SdFile(20230201, 9, 0)),
+            V720Sd.parseCatalogue("""<video><catalogue hNumb="1" date="20230201"><option minBin="9" hours="9" /></catalogue></video>"""))
+        assertEquals(emptyList(), V720Sd.parseCatalogue("""<video><catalogue date="20230201" hNumb="0"></catalogue></video>"""))
+
+        val info = V720Json.parseToJsonElement("""{"code": 405,"status": 200, "date": 20230202 ,"hours": 14 ,"minute": 21, "devId": "22000022A2AA","forwardId": "22000022A2AA", "fileSize": 11521908 ,"fileName": "202302021421" } """).jsonObject
+        assertEquals(11521908L, V720Sd.parseFileSize(info))
+        assertNull(V720Sd.parseFileSize(V720Json.parseToJsonElement("""{"code":405,"status":200,"fileSize":-1}""").jsonObject))
+        assertEquals(true, V720BaseInfo.parse(V720Json.parseToJsonElement("""{"code":4,"sdDevStatus":1,"sdCardReco":1}""").jsonObject).sdRecording)
+    }
+
+    private suspend fun withFakeCamera(block: suspend (V720Integration, Channel<V720Packet>, com.homecore.smarthome.model.SmartDevice) -> Unit) {
+        val toCam = Channel<V720Packet>(Channel.UNLIMITED)
+        val camScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val dial: suspend (String, Int) -> TcpConnection = { _, _ ->
+            val up = ByteChannel(); val down = ByteChannel()
+            camScope.launch { fakeCamera(up, down, toCam) }
+            object : TcpConnection {
+                override val input: ByteReadChannel = down
+                override val output: ByteWriteChannel = up
+                override fun close() { up.close(); down.close() }
+            }
+        }
+        val integration = V720Integration(IntegrationConfig("v2", IntegrationKind.V720, "Cam", "192.168.169.1", 6123), DebugLogger(), dial)
+        val hub = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        try {
+            withContext(Dispatchers.Default) {
+                withTimeout(20_000) {
+                    integration.start(hub)
+                    integration.health.first { it == IntegrationHealth.Online }
+                    val d = integration.devices.first { it.firstOrNull()?.firmwareVersion != null }.single()
+                    block(integration, toCam, d)
+                }
+            }
+        } finally {
+            integration.stop()
+            hub.cancel(); camScope.cancel()
+        }
+    }
+
+    private fun Channel<V720Packet>.liveCodes(): List<Int> = generateSequence { tryReceive().getOrNull() }
+        .mapNotNull { p -> (p.json()?.get("content") as? JsonObject)?.get("code")?.jsonPrimitive?.int?.takeIf { it == 0 || it == 3 } }.toList()
+
+    /**
+     * The fullscreen regression: the inline viewer stops collecting and the fullscreen one starts right after. The second
+     * subscriber must get a picture at once (replayed frame) and the camera must NOT see `stop` + `start` back to back.
+     */
+    @Test
+    fun handsOverStreamToSecondViewerWithoutStoppingCamera() = runTest {
+        withFakeCamera { integration, toCam, _ ->
+            val inline = CoroutineScope(Dispatchers.Default).launch { integration.frames.collect { } }
+            integration.frames.first() // streaming
+            kotlinx.coroutines.delay(200)
+            assertEquals(listOf(3), toCam.liveCodes())
+            inline.cancel() // dialog opens: inline view leaves composition…
+            kotlinx.coroutines.delay(100) // …and the dialog's view subscribes a frame later
+            val first = withTimeout(500) { integration.frames.first() } // replayed: no waiting for the camera
+            assertEquals(2048, first.size)
+            val fullscreen = CoroutineScope(Dispatchers.Default).launch { integration.frames.collect { } }
+            val fresh = withTimeout(3_000) { integration.frames.drop(1).first() }
+            assertTrue(fresh.size == 2048)
+            assertTrue(0 !in toCam.liveCodes(), "no stop-live during the hand-over")
+            fullscreen.cancel()
+            kotlinx.coroutines.delay(2_500) // grace period over: camera stops
+            assertEquals(listOf(0), toCam.liveCodes())
+            assertNull(integration.frames.replayCache.firstOrNull(), "no stale frame for the next viewer")
+        }
+    }
+
+    @Test
+    fun listsAndDownloadsSdFiles() = runTest {
+        withFakeCamera { integration, toCam, _ ->
+            assertEquals(true, integration.sdState.value.present)
+            val viewer = CoroutineScope(Dispatchers.Default).launch { integration.frames.collect { } }
+            integration.frames.first()
+            val files = integration.listSdFiles()
+            assertEquals(V720SdFile(20230202, 14, 21), files.first())
+            assertEquals(V720SdFile(20230201, 9, 0), files.last())
+            assertEquals(1 + files.count { it.date == 20230202 }, files.size)
+            val transfers = integration.downloadSdFile(V720SdFile(20230202, 14, 21)).toList()
+            val done = transfers.last() as V720SdTransfer.Done
+            assertContentEquals(sdFileBytes, done.bytes)
+            assertEquals(sdFileBytes.size.toLong(), done.file.size)
+            assertTrue(transfers.first() is V720SdTransfer.Progress)
+            val sent = generateSequence { toCam.tryReceive().getOrNull() }.mapNotNull { it.json() }.toList()
+            val codes = sent.map { j -> j["code"]!!.jsonPrimitive.int.let { c -> if (c == 502) 5020 + (j["content"] as JsonObject)["code"]!!.jsonPrimitive.int else c } }
+            // live started, paused for the SD session (stop before 400), SD requests in vendor-app order, stop after 406.
+            val sd = codes.filter { it in 400..408 }
+            assertEquals(listOf(400, 402, 402, 404, 406, 408), sd)
+            assertTrue(codes.indexOf(5020) in 0 until codes.indexOf(400), "live stopped before SD access: $codes")
+            assertFalse(integration.sdState.value.busy)
+            // Live view resumes afterwards.
+            if (5023 !in codes.drop(codes.indexOf(408))) withTimeout(5_000) { while (3 !in toCam.liveCodes()) kotlinx.coroutines.delay(100) }
+            viewer.cancel()
+        }
+    }
 }
+
+/** Catalogue XML exactly as the real camera sent it in live-tcp.pcapng (cmd 8, after a 403 reply). */
+private val CAPTURE_XML = """<?xml version="1.0" encoding="utf-8"?>
+<video>
+    <catalogue date="20230202" hNumb="3">
+        <option hours="12" minBin="1152918206071963648"/>
+        <option hours="13" minBin="1152921496016912381"/>
+        <option hours="14" minBin="4194302"/>
+    </catalogue>
+</video>"""

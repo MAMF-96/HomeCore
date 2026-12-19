@@ -1,0 +1,40 @@
+package com.homecore.smarthome.media
+
+/** A saved photo / video: [location] is what the user is shown; [ref] (file path or content URI) is what [MediaSaver.open] uses. */
+class SavedMedia(val location: String, val ref: String, val mime: String)
+
+/** Scratch file a recording is streamed into before the final AVI is written. */
+interface TempMediaFile : AppendStore {
+    fun delete()
+}
+
+/**
+ * Where captures go, per platform:
+ *  - Android: MediaStore `Pictures/HomeCore`, `Movies/HomeCore` (API 29+, no permission); on API 26–28 the public folders
+ *    when WRITE_EXTERNAL_STORAGE is granted, else the app's own external Pictures/Movies folder.
+ *  - Desktop: `~/Pictures/HomeCore`, `~/Videos/HomeCore`.
+ *  - iOS: the app's `Documents/HomeCore` (Files app → On My iPhone → HomeCore when file sharing is enabled).
+ *  - Web: photos (and finished files) are offered as a browser download; live recording is not supported.
+ */
+expect object MediaSaver {
+    /** Live recording needs a temp file to stream into (not on the web). */
+    val supportsRecording: Boolean
+    /** True where [open] can hand a saved file to the system viewer/player. */
+    val canOpen: Boolean
+    fun newTempFile(): TempMediaFile
+    suspend fun savePhoto(fileName: String, jpeg: ByteArray): SavedMedia
+    /** Saves a video under the platform's movies folder; [write] streams the file's bytes into the given sink. */
+    suspend fun saveVideo(fileName: String, mime: String, write: ((ByteArray, Int, Int) -> Unit) -> Unit): SavedMedia
+    fun open(media: SavedMedia): Boolean
+}
+
+const val AVI_MIME = "video/x-msvideo"
+
+suspend fun MediaSaver.saveVideoBytes(fileName: String, bytes: ByteArray): SavedMedia =
+    saveVideo(fileName, AVI_MIME) { sink -> sink(bytes, 0, bytes.size) }
+
+/** "HomeCore_<camera>_20260105-163600.jpg"-style name, file-system safe. */
+fun captureFileName(camera: String, stamp: String, ext: String): String {
+    val safe = camera.map { if (it.isLetterOrDigit() || it == '-' || it == '_') it else '_' }.joinToString("").trim('_').take(40).ifEmpty { "camera" }
+    return "HomeCore_${safe}_$stamp.$ext"
+}

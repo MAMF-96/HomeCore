@@ -87,7 +87,7 @@ fun CameraView(device: SmartDevice, modifier: Modifier = Modifier, muted: Boolea
         val stream = device.streamUrl
         when {
             !device.isOnline -> CameraMessage(s.offline)
-            device.streamKind == CameraStreamKind.V720 -> V720View(device.id, Modifier.fillMaxSize(), contentScale, muted)
+            device.streamKind == CameraStreamKind.V720 -> rememberCameraFeed(device, muted)?.let { CameraFeedView(it, Modifier.fillMaxSize(), contentScale) }
             stream != null && device.streamKind == CameraStreamKind.MJPEG -> MjpegView(stream, Modifier.fillMaxSize(), contentScale, credentialHost = device.ipAddress)
             stream != null && (device.streamKind == CameraStreamKind.RTSP || device.streamKind == CameraStreamKind.HLS) ->
                 NativeVideoPlayer(stream, muted, Modifier.fillMaxSize(), device.snapshotUrl)
@@ -119,7 +119,7 @@ fun CameraThumbnail(device: SmartDevice, modifier: Modifier = Modifier, refreshM
 }
 
 @OptIn(ExperimentalResourceApi::class)
-private suspend fun decode(bytes: ByteArray): ImageBitmap? =
+internal suspend fun decodeJpeg(bytes: ByteArray): ImageBitmap? =
     withContext(Dispatchers.Default) { runCatching { bytes.decodeToImageBitmap() }.getOrNull() }
 
 /** True while the host screen is at least STARTED (visible); network loops stop below that and resume after. */
@@ -147,7 +147,7 @@ fun MjpegView(url: String, modifier: Modifier = Modifier, contentScale: ContentS
                 mjpegFrames(http, url, credentialHost).buffer(Channel.CONFLATED).collect { bytes ->
                     val now = currentTimeMillis()
                     if (now - last >= minGap) {
-                        decode(bytes)?.let { frame = it; error = null; last = now }
+                        decodeJpeg(bytes)?.let { frame = it; error = null; last = now }
                     }
                 }
             } catch (e: CancellationException) {
@@ -161,45 +161,6 @@ fun MjpegView(url: String, modifier: Modifier = Modifier, contentScale: ContentS
     FrameBox(frame, error, modifier, contentScale)
 }
 
-/**
- * Naxclow V720 camera: JPEG frames come from the in-process [V720Streams] session (collecting starts the camera's
- * live stream). Decoding is conflated and capped at [maxFps]; the work stops below STARTED. [muted] = false plays
- * the camera microphone where [pcmPlaybackSupported].
- */
-@Composable
-fun V720View(deviceId: String, modifier: Modifier = Modifier, contentScale: ContentScale = ContentScale.Fit, muted: Boolean = true, maxFps: Int = 15) {
-    val s = LocalStrings.current
-    val started = rememberIsStarted()
-    val stream by remember(deviceId) { V720Streams.observe(deviceId) }.collectAsState(V720Streams.get(deviceId))
-    var frame by remember(deviceId) { mutableStateOf<ImageBitmap?>(null) }
-    var error by remember(deviceId) { mutableStateOf<String?>(null) }
-    val src = stream
-    LaunchedEffect(src, started) {
-        if (!started || src == null) return@LaunchedEffect
-        val minGap = 1_000L / maxFps.coerceAtLeast(1)
-        var last = 0L
-        src.frames.buffer(Channel.CONFLATED).collect { bytes ->
-            val now = currentTimeMillis()
-            if (now - last >= minGap) {
-                decode(bytes)?.let { frame = it; error = null; last = now } ?: run { error = if (s.isArabic) "إطار تالف" else "Bad frame" }
-            }
-        }
-    }
-    LaunchedEffect(src, started, muted) {
-        if (!started || src == null || muted || !pcmPlaybackSupported) return@LaunchedEffect
-        withContext(audioDispatcher) {
-            val player = openPcmPlayer(ALaw.SAMPLE_RATE) ?: return@withContext
-            try {
-                src.audio.buffer(32, BufferOverflow.DROP_OLDEST).collect { player.write(it) }
-            } finally {
-                player.close()
-            }
-        }
-    }
-    if (src == null) CameraMessage(if (s.isArabic) "كاميرا V720 غير متصلة" else "V720 camera not connected", modifier)
-    else FrameBox(frame, error, modifier, contentScale)
-}
-
 /** Grabs a single MJPEG frame every [refreshMs] (cheap thumbnail for cameras without a snapshot URL). */
 @Composable
 private fun MjpegGrabView(url: String, refreshMs: Long, modifier: Modifier, credentialHost: String?) {
@@ -209,7 +170,7 @@ private fun MjpegGrabView(url: String, refreshMs: Long, modifier: Modifier, cred
     LaunchedEffect(url, started) {
         if (!started) return@LaunchedEffect
         while (isActive) {
-            try { decode(mjpegFrames(http, url, credentialHost).first())?.let { frame = it } } catch (e: CancellationException) { throw e } catch (_: Throwable) {}
+            try { decodeJpeg(mjpegFrames(http, url, credentialHost).first())?.let { frame = it } } catch (e: CancellationException) { throw e } catch (_: Throwable) {}
             delay(refreshMs)
         }
     }
@@ -227,7 +188,7 @@ fun SnapshotView(url: String, intervalMs: Long, modifier: Modifier = Modifier, c
         if (!started) return@LaunchedEffect
         while (isActive) {
             try {
-                decode(fetchSnapshot(http, url, credentialHost = credentialHost))?.let { frame = it; error = null } ?: run { error = "Bad image" }
+                decodeJpeg(fetchSnapshot(http, url, credentialHost = credentialHost))?.let { frame = it; error = null } ?: run { error = "Bad image" }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
@@ -240,7 +201,7 @@ fun SnapshotView(url: String, intervalMs: Long, modifier: Modifier = Modifier, c
 }
 
 @Composable
-private fun FrameBox(frame: ImageBitmap?, error: String?, modifier: Modifier, contentScale: ContentScale, quiet: Boolean = false) {
+internal fun FrameBox(frame: ImageBitmap?, error: String?, modifier: Modifier, contentScale: ContentScale, quiet: Boolean = false) {
     Box(modifier, contentAlignment = Alignment.Center) {
         if (frame != null) Image(frame, null, Modifier.fillMaxSize(), contentScale = contentScale)
         when {

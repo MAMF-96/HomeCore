@@ -15,6 +15,7 @@ class HomeCoreApplication : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        com.homecore.smarthome.media.AndroidAppContext.context = applicationContext
         LanNetworkBinder.start(this)
     }
 }

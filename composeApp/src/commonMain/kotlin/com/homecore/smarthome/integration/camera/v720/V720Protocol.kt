@@ -24,6 +24,10 @@ object V720 {
     const val CMD_JSON = 0
     const val CMD_JPEG = 1
     const val CMD_G711 = 4
+    /** SD-card file data (`P2P_UDP_CMD_AVI`): msgFlag 240, dealFlag 155, forwardId = devId[0..8], 4096-byte chunks. */
+    const val CMD_AVI = 7
+    /** XML payload (`P2P_UDP_CMD_XML`): the SD-card catalogue that follows a 403 reply. */
+    const val CMD_XML = 8
     const val CMD_HEARTBEAT = 100
     const val CMD_DIRECT_MOTION = 114
     const val CMD_LIVE_MOTION = 115
@@ -44,6 +48,23 @@ object V720 {
     const val CODE_IR_LED = 202
     const val CODE_SET_WIFI = 204
     const val CODE_VIDEO_FLIP = 216
+    const val CODE_SDCARD_STATUS = 218
+    /** `{code:209, sdCardReco:0|1}`: stop/start continuous recording to the camera's SD card (fake_server.md table). */
+    const val CODE_SD_RECORD = 209
+
+    // SD-card playback (cmd_udp.py CODE_SDCARD_*), sent as plain JSON (not inside a 502 wrapper). Reply code = request + 1.
+    const val CODE_SD_DATE_LIST = 400
+    const val CODE_SD_DATE_LIST_RSP = 401
+    const val CODE_SD_CONFIG = 402
+    const val CODE_SD_CONFIG_RSP = 403
+    const val CODE_SD_MEDIA_INFO = 404
+    const val CODE_SD_MEDIA_INFO_RSP = 405
+    const val CODE_SD_START_STREAM = 406
+    const val CODE_SD_START_STREAM_RSP = 407
+    const val CODE_SD_STOP_STREAM = 408
+    const val CODE_SD_STOP_STREAM_RSP = 409
+    const val CODE_SD_STREAM_END = 411
+    const val STATUS_OK = 200
     const val CODE_REBOOT = 299
 
     /** `mirrorFlip` values sent by `v720_ap.flip()`: 0 normal, 4 flipped (CODE_MIRROR_FLIP_UP_DOWN). */
@@ -158,6 +179,75 @@ object V720Messages {
         put("code", V720.CODE_VIDEO_FLIP); put("devTarget", target); put("mirrorFlip", if (flipped) V720.MIRROR_FLIPPED else V720.MIRROR_NORMAL)
     })
     fun reboot(target: String) = apCommand(buildJsonObject { put("code", V720.CODE_REBOOT); put("devTarget", target) })
+    /** `502/{code:218}`: camera answers `content {code:218, sdDevStatus}` (as the vendor app does before opening the SD list). */
+    fun sdStatus(target: String) = apCommand(buildJsonObject { put("code", V720.CODE_SDCARD_STATUS); put("devTarget", target) })
+    /** `502/{code:209, sdCardReco}`: camera-side continuous recording to SD on/off. Documented for MQTT (STA); unverified in AP mode. */
+    fun sdRecord(target: String, on: Boolean) = apCommand(buildJsonObject {
+        put("code", V720.CODE_SD_RECORD); put("devTarget", target); put("sdCardReco", if (on) 1 else 0)
+    })
+
+    // SD-card playback, byte-for-byte as the vendor app sends them in live-tcp.pcapng (intx82's Python sends `devTarget`
+    // instead of `target`; the camera answers both, it does not check the target in AP mode).
+    fun sdDateList(target: String) = json(buildJsonObject { put("code", V720.CODE_SD_DATE_LIST); put("target", target) })
+    fun sdConfig(target: String, date: Int) = json(buildJsonObject { put("code", V720.CODE_SD_CONFIG); put("date", date); put("target", target) })
+    fun sdMediaInfo(target: String, f: V720SdFile) = sdFileRequest(V720.CODE_SD_MEDIA_INFO, target, f)
+    fun sdStartStream(target: String, f: V720SdFile) = sdFileRequest(V720.CODE_SD_START_STREAM, target, f)
+    fun sdStopStream(target: String) = json(buildJsonObject { put("code", V720.CODE_SD_STOP_STREAM); put("target", target) })
+
+    private fun sdFileRequest(code: Int, target: String, f: V720SdFile) = json(buildJsonObject {
+        put("code", code); put("date", f.date); put("hours", f.hour); put("minute", f.minute); put("target", target)
+    })
+}
+
+/**
+ * One recording on the camera's SD card: `/YYYYMMDD/HH/MM.avi`, one file per minute (camera-side name `YYYYMMDDHHMM`).
+ * [size] is only known after a 404 media-info request.
+ */
+data class V720SdFile(val date: Int, val hour: Int, val minute: Int, val size: Long? = null) {
+    val path: String get() = "/$date/${pad2(hour)}/${pad2(minute)}.avi"
+    val name: String get() = "$date${pad2(hour)}${pad2(minute)}"
+    /** "2023-02-02". */
+    val dateLabel: String get() = date.toString().let { if (it.length == 8) "${it.substring(0, 4)}-${it.substring(4, 6)}-${it.substring(6)}" else it }
+    val timeLabel: String get() = "${pad2(hour)}:${pad2(minute)}"
+}
+
+private fun pad2(v: Int) = v.toString().padStart(2, '0')
+
+/** Parsers for the SD-card replies (`v720_ap.py` sdcard_datelist / filename_list / avi_file_info). */
+object V720Sd {
+    /** 401 reply `{"status":200,"dateNum":5,"dates":[20230123,…]}` → dates, newest first. */
+    fun parseDates(reply: JsonObject): List<Int> {
+        val arr = reply["dates"] as? kotlinx.serialization.json.JsonArray ?: return emptyList()
+        return arr.mapNotNull { (it as? JsonPrimitive)?.content?.trim()?.toIntOrNull() }.distinct().sortedDescending()
+    }
+
+    private val catalogueRe = Regex("<catalogue\\b[^>]*>")
+    private val optionRe = Regex("<option\\b([^>]*)/?>")
+    private fun attr(attrs: String, name: String): String? = Regex("\\b$name\\s*=\\s*\"([^\"]*)\"").find(attrs)?.groupValues?.get(1)
+
+    /**
+     * The cmd-8 XML that follows a 403 reply:
+     * `<video><catalogue date="20230202" hNumb="3"><option hours="14" minBin="4194302"/>…</catalogue></video>`.
+     * Bit m of the unsigned 64-bit `minBin` = a recording exists for minute m of that hour (`_parse_get_filenames`).
+     * Returns files newest first.
+     */
+    fun parseCatalogue(xml: String, fallbackDate: Int? = null): List<V720SdFile> {
+        val cat = catalogueRe.find(xml)
+        val date = cat?.let { attr(it.value, "date")?.trim()?.toIntOrNull() } ?: fallbackDate ?: return emptyList()
+        val out = mutableListOf<V720SdFile>()
+        for (m in optionRe.findAll(xml)) {
+            val hour = attr(m.groupValues[1], "hours")?.trim()?.toIntOrNull() ?: continue
+            val bits = attr(m.groupValues[1], "minBin")?.trim()?.toULongOrNull() ?: continue
+            for (minute in 0 until 64) if ((bits shr minute) and 1uL == 1uL) out += V720SdFile(date, hour, minute)
+        }
+        return out.distinct().sortedWith(compareByDescending<V720SdFile> { it.hour }.thenByDescending { it.minute })
+    }
+
+    /** 405 reply `{"status":200,…,"fileSize":11521908,"fileName":"202302021421"}`; size -1 / missing = no such file. */
+    fun parseFileSize(reply: JsonObject): Long? =
+        (reply["fileSize"] as? JsonPrimitive)?.content?.trim()?.toLongOrNull()?.takeIf { it > 0 }
+
+    fun status(reply: JsonObject): Int? = (reply["status"] as? JsonPrimitive)?.content?.trim()?.toIntOrNull()
 }
 
 /** What the camera's base-info (502 / content code 4) reply tells us. */
@@ -168,6 +258,8 @@ data class V720BaseInfo(
     val version: String?,
     val wifiName: String?,
     val sdCard: Boolean?,
+    /** `sdCardReco`: camera records continuously to SD (1) or not (0); only some firmwares report it. */
+    val sdRecording: Boolean? = null,
 ) {
     companion object {
         fun parse(content: JsonObject): V720BaseInfo {
@@ -176,6 +268,7 @@ data class V720BaseInfo(
             return V720BaseInfo(
                 irLed = i("IrLed")?.let { it != 0 }, battery = i("devPower"), mirrorFlip = i("mirrorFlip"),
                 version = s("version"), wifiName = s("wifiName"), sdCard = i("sdDevStatus")?.let { it > 0 },
+                sdRecording = i("sdCardReco")?.let { it != 0 },
             )
         }
     }

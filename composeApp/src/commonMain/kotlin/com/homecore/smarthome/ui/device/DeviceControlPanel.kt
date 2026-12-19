@@ -4,6 +4,28 @@ import com.homecore.smarthome.model.RoomId
 import com.homecore.smarthome.model.CameraStreamKind
 import com.homecore.smarthome.integration.camera.redactCredentials
 import com.homecore.smarthome.ui.camera.CameraView
+import com.homecore.smarthome.ui.camera.CameraFeedView
+import com.homecore.smarthome.ui.camera.CameraRecorder
+import com.homecore.smarthome.ui.camera.CaptureNotice
+import com.homecore.smarthome.ui.camera.CaptureNoticeBar
+import com.homecore.smarthome.ui.camera.RecordingBadge
+import com.homecore.smarthome.ui.camera.V720SdCardDialog
+import com.homecore.smarthome.ui.camera.captureScope
+import com.homecore.smarthome.ui.camera.rememberCameraFeed
+import com.homecore.smarthome.ui.camera.rememberElapsed
+import com.homecore.smarthome.ui.camera.savePhoto
+import com.homecore.smarthome.ui.camera.toNotice
+import com.homecore.smarthome.media.MediaSaver
+import com.homecore.smarthome.integration.camera.v720.V720SdState
+import com.homecore.smarthome.integration.camera.v720.V720Streams
+import androidx.compose.material.icons.rounded.PhotoCamera
+import androidx.compose.material.icons.rounded.FiberManualRecord
+import androidx.compose.material.icons.rounded.Stop
+import androidx.compose.material.icons.rounded.SdCard
+import androidx.compose.material3.LocalContentColor
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.launch
 import com.homecore.smarthome.ui.camera.nativeVideoSupported
 import com.homecore.smarthome.ui.camera.pcmPlaybackSupported
 import com.homecore.smarthome.model.CameraAction
@@ -448,29 +470,72 @@ private fun DeviceEditDialog(device: SmartDevice, arabic: Boolean, onSave: (Stri
 private fun CameraControls(d: SmartDevice, vm: SmartHomeViewModel, arabic: Boolean) {
     var muted by remember(d.id) { mutableStateOf(true) }
     var fullscreen by remember(d.id) { mutableStateOf(false) }
+    var notice by remember(d.id) { mutableStateOf<CaptureNotice?>(null) }
+    val scope = rememberCoroutineScope()
     val native = d.streamKind == CameraStreamKind.RTSP || d.streamKind == CameraStreamKind.HLS
     val v720 = d.streamKind == CameraStreamKind.V720
     val canListen = (native && nativeVideoSupported && d.hasAudio != false) || (v720 && pcmPlaybackSupported)
-    if (!fullscreen) {
-        Box(Modifier.fillMaxWidth().aspectRatio(16f / 9f).clip(RoundedCornerShape(20.dp))) {
-            CameraView(d, Modifier.fillMaxSize(), muted = muted)
-        }
-    } else {
-        // Only one player at a time: the inline view is released while fullscreen owns the stream.
-        Box(Modifier.fillMaxWidth().aspectRatio(16f / 9f).clip(RoundedCornerShape(20.dp)).background(Color.Black))
-        Dialog(onDismissRequest = { fullscreen = false }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-            Box(Modifier.fillMaxSize().background(Color.Black)) {
-                CameraView(d, Modifier.fillMaxSize(), muted = muted)
-                Row(Modifier.align(Alignment.TopEnd).padding(12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    if (canListen) FilledTonalIconButton(onClick = { muted = !muted }) {
-                        Icon(if (muted) Icons.AutoMirrored.Rounded.VolumeOff else Icons.AutoMirrored.Rounded.VolumeUp, null)
-                    }
-                    FilledTonalIconButton(onClick = { fullscreen = false }) { Icon(Icons.Rounded.FullscreenExit, if (arabic) "تصغير" else "Exit fullscreen") }
-                }
+    // One picture source for the inline view AND the fullscreen dialog (V720 / MJPEG / snapshots): opening fullscreen
+    // reuses it instead of tearing the stream down and re-subscribing — that hand-over is what left fullscreen spinning.
+    val feed = rememberCameraFeed(d, muted)
+    val recorder = remember(d.id) { CameraRecorder() }
+    val name = d.displayName(arabic)
+    val recordingText = if (arabic) "الفيديو" else "Video"
+    // Closing the panel mid-recording still saves the clip (reported through the app snackbar).
+    DisposableEffect(recorder) {
+        onDispose {
+            if (recorder.recording) captureScope.launch {
+                val r = recorder.stop()
+                vm.notify(r.toNotice(arabic, recordingText).text, r.isFailure)
             }
         }
     }
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+    val canPhoto = feed != null
+    val canRecord = feed?.canRecord == true && MediaSaver.supportsRecording
+    fun photo() {
+        val f = feed ?: return
+        scope.launch { notice = runCatching { savePhoto(f, name) }.toNotice(arabic, if (arabic) "الصورة" else "Photo") }
+    }
+    fun toggleRecord() {
+        val f = feed ?: return
+        if (recorder.recording) scope.launch { notice = recorder.stop().toNotice(arabic, recordingText) }
+        else recorder.start(f, name) { r -> notice = r.toNotice(arabic, recordingText) }
+    }
+
+    @Composable
+    fun Picture(modifier: Modifier) {
+        if (feed != null) CameraFeedView(feed, modifier) else CameraView(d, modifier, muted = muted)
+    }
+
+    Box(Modifier.fillMaxWidth().aspectRatio(16f / 9f).clip(RoundedCornerShape(20.dp)).background(Color.Black)) {
+        // RTSP/HLS: only one platform player at a time, so the inline one is released while fullscreen plays.
+        if (!fullscreen || feed != null) Picture(Modifier.fillMaxSize())
+        RecordingBadge(recorder, arabic, Modifier.align(Alignment.TopStart).padding(10.dp))
+    }
+    if (fullscreen) {
+        Dialog(
+            onDismissRequest = { fullscreen = false },
+            properties = DialogProperties(usePlatformDefaultWidth = false, dismissOnClickOutside = false),
+        ) {
+            Box(Modifier.fillMaxSize().background(Color.Black)) {
+                Picture(Modifier.fillMaxSize())
+                RecordingBadge(recorder, arabic, Modifier.align(Alignment.TopStart).padding(16.dp))
+                Row(Modifier.align(Alignment.TopEnd).padding(12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (canListen) FilledTonalIconButton(onClick = { muted = !muted }) {
+                        Icon(if (muted) Icons.AutoMirrored.Rounded.VolumeOff else Icons.AutoMirrored.Rounded.VolumeUp, if (muted) (if (arabic) "استماع" else "Listen") else (if (arabic) "كتم" else "Mute"))
+                    }
+                    if (canPhoto) FilledTonalIconButton(onClick = ::photo) { Icon(Icons.Rounded.PhotoCamera, if (arabic) "التقاط صورة" else "Take photo") }
+                    if (canRecord) FilledTonalIconButton(enabled = !recorder.saving, onClick = ::toggleRecord) {
+                        Icon(if (recorder.recording) Icons.Rounded.Stop else Icons.Rounded.FiberManualRecord, if (recorder.recording) (if (arabic) "إيقاف التسجيل" else "Stop recording") else (if (arabic) "تسجيل فيديو" else "Record video"),
+                            tint = if (recorder.recording) Color(0xFFE53935) else LocalContentColor.current)
+                    }
+                    FilledTonalIconButton(onClick = { fullscreen = false }) { Icon(Icons.Rounded.FullscreenExit, if (arabic) "إغلاق ملء الشاشة" else "Exit fullscreen") }
+                }
+                CaptureNoticeBar(notice, arabic, onDismiss = { notice = null }, Modifier.align(Alignment.BottomCenter).padding(16.dp).widthIn(max = 520.dp))
+            }
+        }
+    }
+    androidx.compose.foundation.layout.FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         if (canListen) FilledTonalButton(onClick = { muted = !muted }) {
             Icon(if (muted) Icons.Rounded.MicOff else Icons.Rounded.Mic, null, Modifier.size(18.dp))
             Spacer(Modifier.width(6.dp))
@@ -481,8 +546,34 @@ private fun CameraControls(d: SmartDevice, vm: SmartHomeViewModel, arabic: Boole
             Spacer(Modifier.width(6.dp))
             Text(if (arabic) "ملء الشاشة" else "Fullscreen")
         }
+        if (canPhoto) FilledTonalButton(onClick = ::photo) {
+            Icon(Icons.Rounded.PhotoCamera, null, Modifier.size(18.dp))
+            Spacer(Modifier.width(6.dp))
+            Text(if (arabic) "صورة" else "Photo")
+        }
+        if (canRecord) FilledTonalButton(enabled = !recorder.saving, onClick = ::toggleRecord) {
+            Icon(if (recorder.recording) Icons.Rounded.Stop else Icons.Rounded.FiberManualRecord, null, Modifier.size(18.dp), tint = Color(0xFFE53935))
+            Spacer(Modifier.width(6.dp))
+            Text(
+                if (recorder.recording) (if (arabic) "إيقاف " else "Stop ") + rememberElapsed(recorder.startedAtMs, true)
+                else if (arabic) "تسجيل" else "Record",
+            )
+        }
     }
-    if (v720) V720Controls(d, vm, arabic)
+    if (!fullscreen) CaptureNoticeBar(notice, arabic, onDismiss = { notice = null }, Modifier.fillMaxWidth())
+    if (feed != null && !feed.canRecord) Text(
+        if (arabic) "هذه الكاميرا تعطي لقطات فقط: التقاط الصور متاح، وتسجيل الفيديو يحتاج بث MJPEG." else "This camera gives snapshots only: photos work, video recording needs an MJPEG stream.",
+        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+    if (feed != null && feed.canRecord && !MediaSaver.supportsRecording) Text(
+        if (arabic) "تسجيل الفيديو غير متاح في المتصفح؛ استخدم تطبيق أندرويد أو iOS أو سطح المكتب." else "Video recording isn't available in the browser; use the Android, iOS or desktop app.",
+        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+    if (native) Text(
+        if (arabic) "الصور والتسجيل متاحة لكاميرات V720 وMJPEG؛ بث RTSP/HLS يُعرض فقط." else "Photo and recording work for V720 and MJPEG cameras; RTSP/HLS streams are view-only.",
+        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+    if (v720) V720Controls(d, vm, arabic, onNotice = { notice = it })
     else Section(if (arabic) "البث" else "Stream", d.streamKind?.name) {
         listOfNotNull(
             d.streamUrl?.let { (if (arabic) "الفيديو: " else "Video: ") + redactCredentials(it) },
@@ -495,8 +586,14 @@ private fun CameraControls(d: SmartDevice, vm: SmartHomeViewModel, arabic: Boole
 
 /** Naxclow V720 extras: IR night LED, image flip, reboot, and what the camera told us about itself. */
 @Composable
-private fun V720Controls(d: SmartDevice, vm: SmartHomeViewModel, arabic: Boolean) {
+private fun V720Controls(d: SmartDevice, vm: SmartHomeViewModel, arabic: Boolean, onNotice: (CaptureNotice) -> Unit) {
     var confirmReboot by remember(d.id) { mutableStateOf(false) }
+    var sdOpen by remember(d.id) { mutableStateOf(false) }
+    val stream by remember(d.id) { V720Streams.observe(d.id) }.collectAsState(V720Streams.get(d.id))
+    val sdFallback = remember { kotlinx.coroutines.flow.MutableStateFlow(V720SdState()) }
+    val sd by (stream?.sdState ?: sdFallback).collectAsState()
+    val scope = rememberCoroutineScope()
+    stream?.let { st -> if (sdOpen) V720SdCardDialog(st, d.displayName(arabic), arabic, onDismiss = { sdOpen = false }, onNotice = onNotice) }
     Section(if (arabic) "كاميرا V720" else "V720 camera", if (arabic) "تجريبي" else "Experimental") {
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
             androidx.compose.material3.FilterChip(
@@ -513,11 +610,35 @@ private fun V720Controls(d: SmartDevice, vm: SmartHomeViewModel, arabic: Boolean
                 Text(if (arabic) "إعادة تشغيل" else "Reboot")
             }
         }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            FilledTonalButton(enabled = d.isOnline && stream != null && !sd.busy, onClick = { sdOpen = true }) {
+                Icon(Icons.Rounded.SdCard, null, Modifier.size(18.dp))
+                Spacer(Modifier.width(6.dp))
+                Text(if (arabic) "بطاقة SD" else "SD card")
+            }
+            androidx.compose.material3.FilterChip(
+                selected = sd.recording == true, enabled = d.isOnline && stream != null && sd.present != false,
+                onClick = {
+                    val st = stream ?: return@FilterChip
+                    scope.launch {
+                        runCatching { st.setSdRecording(sd.recording != true) }
+                            .onFailure { onNotice(CaptureNotice(it.message ?: "Error", isError = true)) }
+                    }
+                },
+                label = { Text(if (arabic) "التسجيل على بطاقة الكاميرا" else "Record on camera SD") },
+            )
+        }
         listOfNotNull(
             d.streamUrl?.substringAfterLast('/')?.takeIf { it.isNotBlank() && it != "deadbeef" }?.let { (if (arabic) "معرّف الكاميرا: " else "Camera ID: ") + it },
             d.model?.let { (if (arabic) "الطراز: " else "Model: ") + it },
             (if (arabic) "البرنامج الثابت: " else "Firmware: ") + (d.firmwareVersion ?: if (arabic) "غير معروف" else "unknown"),
             d.batteryPercent?.let { (if (arabic) "البطارية: " else "Battery: ") + "$it%" },
+            (if (arabic) "بطاقة SD: " else "SD card: ") + when (sd.present) {
+                true -> if (arabic) "موجودة" else "inserted"
+                false -> if (arabic) "غير موجودة" else "not detected"
+                null -> if (arabic) "غير معروف" else "unknown"
+            } + if (sd.busy) (if (arabic) " · قيد الاستخدام (البث متوقف)" else " · in use (live view paused)") else "",
+            if (arabic) "«التسجيل على بطاقة الكاميرا» يرسل الأمر 209 (sdCardReco) — موثّق لوضع السحابة ولم يُختبر في وضع AP." else "\"Record on camera SD\" sends command 209 (sdCardReco) — documented for cloud mode, untested in AP mode.",
             if (pcmPlaybackSupported) (if (arabic) "الصوت: ميكروفون الكاميرا (G.711، 8 كيلوهرتز)" else "Audio: camera microphone (G.711, 8 kHz)")
             else (if (arabic) "الاستماع غير مدعوم على هذه المنصة بعد" else "Listening isn't supported on this platform yet"),
             if (arabic) "التحدث عبر الكاميرا: غير مدعوم بعد" else "Talk-back: not supported yet",

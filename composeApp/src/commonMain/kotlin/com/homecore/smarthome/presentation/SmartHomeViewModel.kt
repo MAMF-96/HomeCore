@@ -129,6 +129,9 @@ class SmartHomeViewModel(private val c: AppContainer) : ViewModel() {
     }
 
     // ---- navigation / selection -----------------------------------------------------------
+    /** Shows [text] in the app snackbar (e.g. a camera recording saved after its panel was closed). */
+    fun notify(text: String, isError: Boolean = false) { _messages.trySend(UiMessage(text, isError)) }
+
     fun selectTab(t: AppTab) { _tab.value = t }
     fun selectRoom(r: RoomId) { haptics.tick(); _room.value = r }
     fun selectDevice(id: String?) { _selectedId.value = id }

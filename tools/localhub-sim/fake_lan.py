@@ -263,10 +263,39 @@ threading.Thread(target=ws_discovery, daemon=True).start()
 # 100 heartbeat echoed. Live = cmd 1 JPEG in 1004-byte chunks (msgFlag 0), last chunk + 00 <u32 LE size>; cmd 4 = 800 B A-law.
 V720_HOST, V720_PORT = os.environ.get("V720_SIM_HOST", "127.0.0.1"), int(os.environ.get("V720_SIM_PORT", "6123"))
 V720_ID = "22000C013F96"
-V720_STATE = {"IrLed": 0, "mirrorFlip": 0}
+V720_STATE = {"IrLed": 0, "mirrorFlip": 0, "sdCardReco": 1}
 
-def v720_pkt(cmd, payload=b"", flag=0, fwd=b"\0" * 8, pkg_id=0):
-    return struct.pack("<LHBB8sL", len(payload), cmd, flag, 0, fwd, pkg_id) + payload
+def v720_pkt(cmd, payload=b"", flag=0, fwd=b"\0" * 8, pkg_id=0, deal=0):
+    return struct.pack("<LHBB8sL", len(payload), cmd, flag, deal, fwd, pkg_id) + payload
+
+# ---- V720 SD card (AP mode), as in intx82 v720_ap.py + the vendor app in docs/live-tcp.pcapng: plain JSON requests
+# 400 dates -> 401; 402 date -> 403 {fileSize: xml len} + cmd 8 XML catalogue (minBin bit m = minute m); 404 -> 405 size/name;
+# 406 -> 407 then cmd 7 chunks (msgFlag 240, dealFlag 155, fwd = devId[:8], 4096 B); 408 -> 409. Replies carry fwd devId[:8].
+V720_SD = {20260105: {16: [36, 37, 38]}, 20260104: {9: [0]}}
+
+def v720_sd_avi(frames=60, fps=10):
+    """Small deterministic MJPEG AVI (TINY_JPEG frames) served for every SD file."""
+    def ck(fcc, data):
+        return fcc + struct.pack("<L", len(data)) + data + (b"\0" if len(data) % 2 else b"")
+    def lst(kind, data):
+        return b"LIST" + struct.pack("<L", len(data) + 4) + kind + data
+    f = TINY_JPEG
+    avih = struct.pack("<14L", 1000000 // fps, len(f) * fps, 0, 0x10, frames, 0, 1, len(f), 8, 8, 0, 0, 0, 0)
+    strh = b"vidsMJPG" + struct.pack("<LHHLLLLLLLLhhhh", 0, 0, 0, 0, 1, fps, 0, frames, len(f), 0xFFFFFFFF, 0, 0, 0, 8, 8)
+    strf = struct.pack("<LllHH4sLllLL", 40, 8, 8, 1, 24, b"MJPG", 8 * 8 * 3, 0, 0, 0, 0)
+    hdrl = lst(b"hdrl", ck(b"avih", avih) + lst(b"strl", ck(b"strh", strh) + ck(b"strf", strf)))
+    movi_chunks, idx, off = b"", b"", 4
+    for _ in range(frames):
+        c = ck(b"00dc", f)
+        idx += b"00dc" + struct.pack("<LLL", 0x10, off, len(f)); off += len(c); movi_chunks += c
+    body = hdrl + lst(b"movi", movi_chunks) + ck(b"idx1", idx)
+    return b"RIFF" + struct.pack("<L", len(body) + 4) + b"AVI " + body
+V720_SD_FILE = v720_sd_avi()
+
+def v720_sd_xml(date):
+    opts = "".join('\n        <option hours="%d" minBin="%d"/>' % (h, sum(1 << m for m in mins)) for h, mins in sorted(V720_SD.get(date, {}).items()))
+    return ('<?xml version="1.0" encoding="utf-8"?>\n<video>\n    <catalogue date="%d" hNumb="%d">%s\n    </catalogue>\n</video>'
+            % (date, len(V720_SD.get(date, {})), opts))
 
 def v720_json(obj):
     return v720_pkt(0, json.dumps(obj).encode())
@@ -328,13 +357,39 @@ def v720_client(sk, addr):
                 elif cmd == 0:
                     j = json.loads(payload.decode())
                     print("V720 <-", j, flush=True)
-                    if j.get("code") == 501:
+                    fwd8 = V720_ID[:8].encode()
+                    def sd_reply(obj): send(v720_pkt(0, json.dumps(obj).encode(), fwd=fwd8))
+                    code0 = j.get("code")
+                    if code0 == 501:
                         send(v720_json({"code": 501, "target": V720_ID, "status": 200}))
-                    elif j.get("code") == 502:
+                    elif code0 == 400:
+                        sd_reply({"code": 401, "status": 200, "dateNum": len(V720_SD), "devId": V720_ID, "forwardId": V720_ID, "dates": sorted(V720_SD)})
+                    elif code0 == 402:
+                        xml = v720_sd_xml(int(j.get("date", 0))).encode()
+                        sd_reply({"code": 403, "status": 200, "date": j.get("date"), "fileSize": len(xml), "devId": V720_ID, "forwardId": V720_ID})
+                        send(v720_pkt(8, xml, fwd=fwd8))
+                    elif code0 in (404, 406):
+                        d, h, m = int(j.get("date", 0)), int(j.get("hours", -1)), int(j.get("minute", -1))
+                        exists = m in V720_SD.get(d, {}).get(h, [])
+                        if code0 == 404:
+                            sd_reply({"code": 405, "status": 200, "date": d, "hours": h, "minute": m, "devId": V720_ID, "forwardId": V720_ID,
+                                      "fileSize": len(V720_SD_FILE) if exists else -1, "fileName": "%d%02d%02d" % (d, h, m)})
+                        else:
+                            sd_reply({"code": 407, "status": 200 if exists else 500})
+                            if exists:
+                                print("V720 SD download %d/%02d/%02d.avi (%d B)" % (d, h, m, len(V720_SD_FILE)), flush=True)
+                                for k, i in enumerate(range(0, len(V720_SD_FILE), 4096)):
+                                    send(v720_pkt(7, V720_SD_FILE[i:i + 4096], flag=240, deal=155, fwd=fwd8, pkg_id=k + 1))
+                    elif code0 == 408:
+                        sd_reply({"code": 409, "fileName": "", "devId": V720_ID, "forwardId": V720_ID})
+                    elif code0 == 502:
                         ct = j.get("content", {}); code = ct.get("code")
                         if code == 4:
                             send(v720_json({"code": 502, "target": V720_ID, "content": dict(code=4, devPower=88, speedGrade=1, wifiName="NAXCLOW",
-                                sdDevStatus=0, version="202212011602", **V720_STATE)}))
+                                sdDevStatus=1, version="202212011602", **V720_STATE)}))
+                        elif code == 218:
+                            send(v720_json({"code": 502, "target": V720_ID, "content": {"code": 218, "sdDevStatus": 1}}))
+                        elif code == 209: V720_STATE["sdCardReco"] = int(ct.get("sdCardReco", 0))
                         elif code == 3: live["on"] = True
                         elif code == 0: live["on"] = False
                         elif code == 202: V720_STATE["IrLed"] = int(ct.get("IrLed", 0))

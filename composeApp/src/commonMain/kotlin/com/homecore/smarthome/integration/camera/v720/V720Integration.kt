@@ -26,6 +26,11 @@ import io.ktor.utils.io.readAvailable
 import io.ktor.utils.io.writeByteArray
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancelAndJoin
@@ -51,12 +56,35 @@ import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonObject
 
-/** Live media of one V720 camera. Collecting either flow makes the camera stream; no collectors = stream stopped. */
+/** Live media + SD card of one V720 camera. Collecting [frames] or [audio] makes the camera stream; no collectors = stopped. */
 interface V720Stream {
-    /** Complete JPEG frames (≈ 640×480, 10–15 fps). Hot, no replay; slow collectors drop frames. */
+    /**
+     * Complete JPEG frames (≈ 640×480, 10–15 fps). Hot; replays the latest frame to a new collector (so a second
+     * viewer — e.g. fullscreen — shows a picture at once); slow collectors drop frames.
+     */
     val frames: SharedFlow<ByteArray>
     /** 16-bit PCM, 8 kHz mono, decoded from the camera's G.711 A-law microphone. */
     val audio: SharedFlow<ShortArray>
+    /** SD card presence / camera-side recording, from base info and `502/218` replies; [V720SdState.busy] during SD transfers. */
+    val sdState: StateFlow<V720SdState>
+    /** Asks the camera for its SD status (`502/{code:218}`); the answer lands in [sdState]. */
+    suspend fun refreshSdStatus()
+    /** Recordings on the SD card (`400` dates → `402` + XML catalogue per date), newest first. Live view pauses meanwhile. */
+    suspend fun listSdFiles(): List<V720SdFile>
+    /**
+     * Downloads one recording (`404` size → `406` start → cmd-7 chunks → `408` stop). Emits progress, then [V720SdTransfer.Done].
+     * The camera pauses its own SD recording and the live view while this runs.
+     */
+    fun downloadSdFile(file: V720SdFile): Flow<V720SdTransfer>
+    /** Camera-side continuous recording to SD on/off (`502/{code:209, sdCardReco}`), unverified in AP mode. */
+    suspend fun setSdRecording(on: Boolean)
+}
+
+data class V720SdState(val present: Boolean? = null, val recording: Boolean? = null, val busy: Boolean = false)
+
+sealed interface V720SdTransfer {
+    data class Progress(val received: Long, val total: Long?) : V720SdTransfer
+    class Done(val file: V720SdFile, val bytes: ByteArray) : V720SdTransfer
 }
 
 /**
@@ -102,6 +130,12 @@ class V720Integration(
     private val dial: V720Dialer = defaultDialer,
     private val heartbeatMs: Long = 5_000,
     private val silenceTimeoutMs: Long = 20_000,
+    /** No-viewer time before `stop live` is sent: a viewer handing over to another (inline → fullscreen) never stops the camera. */
+    private val stopGraceMs: Long = 1_500,
+    /** While someone watches but no frame arrived for this long, `start live` is re-sent (the vendor app repeats it too). */
+    private val liveRetryMs: Long = 3_000,
+    /** SD transfers: give up when the camera sends nothing for this long. */
+    private val sdIdleTimeoutMs: Long = 10_000,
 ) : Integration, V720Stream {
 
     private val _devices = MutableStateFlow<List<SmartDevice>>(emptyList())
@@ -109,10 +143,14 @@ class V720Integration(
     private val _health = MutableStateFlow<IntegrationHealth>(IntegrationHealth.Stopped)
     override val health: StateFlow<IntegrationHealth> = _health.asStateFlow()
 
-    private val _frames = MutableSharedFlow<ByteArray>(extraBufferCapacity = 1, onBufferOverflow = BufferOverflow.DROP_OLDEST)
+    private val _frames = MutableSharedFlow<ByteArray>(replay = 1, extraBufferCapacity = 1, onBufferOverflow = BufferOverflow.DROP_OLDEST)
     override val frames: SharedFlow<ByteArray> = _frames.asSharedFlow()
     private val _audio = MutableSharedFlow<ShortArray>(extraBufferCapacity = 16, onBufferOverflow = BufferOverflow.DROP_OLDEST)
     override val audio: SharedFlow<ShortArray> = _audio.asSharedFlow()
+
+    private val _sd = MutableStateFlow(V720SdState())
+    override val sdState: StateFlow<V720SdState> = _sd.asStateFlow()
+    private val sdMutex = Mutex()
 
     private val cameraDeviceId = config.deviceId("camera")
     private var job: Job? = null
@@ -179,6 +217,91 @@ class V720Integration(
         lastRttMs ?: 0L
     }
 
+    // ------------------------------------------------------------------ SD card
+
+    override suspend fun refreshSdStatus() {
+        val s = session ?: error("Camera offline")
+        s.write(V720Messages.sdStatus(s.target))
+    }
+
+    override suspend fun setSdRecording(on: Boolean) {
+        val s = session ?: error("Camera offline")
+        s.write(V720Messages.sdRecord(s.target, on))
+        log(LogDirection.OUT, "${config.name}: SD recording ${if (on) "on" else "off"}")
+        _sd.update { it.copy(recording = on) }
+        // The camera answers with a new status (fake_server.md); ask for base info too so [sdState] reflects what it really did.
+        s.write(V720Messages.baseInfo(s.target, currentTimeMillis() / 1000))
+    }
+
+    override suspend fun listSdFiles(): List<V720SdFile> = withSd { s ->
+        val dates = V720Sd.parseDates(s.sdRequest(V720Messages.sdDateList(s.target), V720.CODE_SD_DATE_LIST_RSP))
+        val files = mutableListOf<V720SdFile>()
+        for (date in dates) {
+            val r = s.sdRequest(V720Messages.sdConfig(s.target, date), V720.CODE_SD_CONFIG_RSP)
+            if (V720Sd.status(r) != V720.STATUS_OK) continue
+            // 403 announces the XML size; the catalogue itself follows as a cmd-8 packet.
+            val xml = withTimeoutOrNull(sdIdleTimeoutMs) { s.sdNext { it.cmd == V720.CMD_XML } } ?: continue
+            files += V720Sd.parseCatalogue(xml.payload.decodeToString(), date)
+        }
+        log(LogDirection.IN, "${config.name}: SD ${dates.size} day(s), ${files.size} file(s)")
+        files
+    }
+
+    override fun downloadSdFile(file: V720SdFile): Flow<V720SdTransfer> = flow {
+        withSd { s ->
+            val info = s.sdRequest(V720Messages.sdMediaInfo(s.target, file), V720.CODE_SD_MEDIA_INFO_RSP)
+            val size = V720Sd.parseFileSize(info) ?: error("File ${file.path} not found on the SD card")
+            emit(V720SdTransfer.Progress(0, size))
+            val started = s.sdRequest(V720Messages.sdStartStream(s.target, file), V720.CODE_SD_START_STREAM_RSP)
+            if (V720Sd.status(started) != V720.STATUS_OK) error("Camera refused the download (status ${V720Sd.status(started)})")
+            log(LogDirection.OUT, "${config.name}: SD download ${file.path} ($size B)")
+            var out = ByteArray(size.coerceAtMost(MAX_SD_FILE).toInt())
+            var got = 0
+            var lastEmit = 0L
+            try {
+                while (got < size) {
+                    // Python (`v720_ap.get_file`) reads until the socket goes quiet; we stop at the announced size,
+                    // on a 411 stream-end, or after [sdIdleTimeoutMs] of silence.
+                    val p = withTimeoutOrNull(sdIdleTimeoutMs) {
+                        s.sdNext { it.cmd == V720.CMD_AVI || it.json()?.int("code") == V720.CODE_SD_STREAM_END }
+                    } ?: if (got > 0) break else error("Camera sent no data")
+                    if (p.cmd != V720.CMD_AVI) break
+                    if (got + p.payload.size > out.size) {
+                        if (got + p.payload.size > MAX_SD_FILE) error("File too large")
+                        out = out.copyOf(maxOf(out.size * 2, got + p.payload.size))
+                    }
+                    p.payload.copyInto(out, got)
+                    got += p.payload.size
+                    val now = currentTimeMillis()
+                    if (now - lastEmit > 200) { lastEmit = now; emit(V720SdTransfer.Progress(got.toLong(), size)) }
+                }
+            } finally {
+                withContext(NonCancellable) {
+                    runCatching { s.write(V720Messages.sdStopStream(s.target)) }
+                    withTimeoutOrNull(2_000) { s.sdNext { it.json()?.int("code") == V720.CODE_SD_STOP_STREAM_RSP } }
+                }
+            }
+            emit(V720SdTransfer.Progress(got.toLong(), size))
+            log(LogDirection.IN, "${config.name}: SD ${file.path} $got/$size B")
+            emit(V720SdTransfer.Done(file.copy(size = size), if (got == out.size) out else out.copyOf(got)))
+        }
+    }
+
+    /** Runs one SD exchange at a time on the live session; live view is stopped meanwhile (as the vendor app does). */
+    private suspend fun <T> withSd(block: suspend (Session) -> T): T = sdMutex.withLock {
+        val s = session ?: error("Camera offline")
+        _sd.update { it.copy(busy = true) }
+        try {
+            s.stopLive()
+            while (s.sd.tryReceive().isSuccess) Unit // stale replies
+            s.sdOpen = true
+            block(s)
+        } finally {
+            s.sdOpen = false
+            _sd.update { it.copy(busy = false) }
+        }
+    }
+
     // ------------------------------------------------------------------ session
 
     private class Probe(val devId: String?, val name: String?, val model: String?, val battery: Int?)
@@ -208,6 +331,40 @@ class V720Integration(
         suspend fun write(p: V720Packet) = writeLock.withLock {
             conn.output.writeByteArray(p.encode()); conn.output.flush()
         }
+
+        @kotlin.concurrent.Volatile var liveOn = false
+        @kotlin.concurrent.Volatile var lastFrameAt = 0L
+
+        /** SD replies (JSON 400–413, cmd 8 XML, cmd 7 file data) while [sdOpen]; the reader routes them here. */
+        val sd = Channel<V720Packet>(Channel.UNLIMITED)
+        @kotlin.concurrent.Volatile var sdOpen = false
+
+        suspend fun startLive() {
+            liveOn = true; lastFrameAt = currentTimeMillis()
+            write(V720Messages.startLive(target))
+            log(LogDirection.OUT, "${config.name}: start live")
+        }
+
+        @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class) // resetReplayCache
+        suspend fun stopLive() {
+            if (!liveOn) return
+            liveOn = false
+            write(V720Messages.stopLive(target))
+            _frames.resetReplayCache() // a later viewer must not get a stale picture
+            log(LogDirection.OUT, "${config.name}: stop live")
+        }
+
+        suspend fun sdNext(match: (V720Packet) -> Boolean): V720Packet {
+            while (true) { val p = sd.receive(); if (match(p)) return p }
+        }
+
+        /** Sends [req] and waits for the JSON reply carrying [replyCode] (other SD packets in between are skipped). */
+        suspend fun sdRequest(req: V720Packet, replyCode: Int): JsonObject {
+            write(req)
+            val p = withTimeoutOrNull(sdIdleTimeoutMs) { sdNext { it.json()?.int("code") == replyCode } }
+                ?: error("Camera did not answer SD request ${replyCode - 1}")
+            return p.json()!!
+        }
     }
 
     private suspend fun runSession(onOnline: () -> Unit) {
@@ -234,8 +391,12 @@ class V720Integration(
                         answered.complete(Unit)
                     }
                     val content = j["content"] as? JsonObject ?: return
+                    if (j.int("code") == V720.CODE_AP_COMMAND && content.int("code") == V720.CODE_SDCARD_STATUS) {
+                        content.int("sdDevStatus")?.let { st -> _sd.update { it.copy(present = st > 0) } }
+                    }
                     if (j.int("code") == V720.CODE_AP_COMMAND && content.int("code") == V720.CODE_BASE_INFO) {
                         val info = V720BaseInfo.parse(content)
+                        _sd.update { it.copy(present = info.sdCard ?: it.present, recording = info.sdRecording ?: it.recording) }
                         device = device.copy(
                             irLedOn = info.irLed ?: device.irLedOn, batteryPercent = info.battery ?: device.batteryPercent,
                             imageFlipped = info.mirrorFlip?.let { it != 0 } ?: device.imageFlipped, firmwareVersion = info.version ?: device.firmwareVersion,
@@ -255,14 +416,18 @@ class V720Integration(
                         if (n == 0) continue
                         clock.lastRx = currentTimeMillis()
                         for (p in dec.feed(buf, n)) when (p.cmd) {
-                            V720.CMD_JPEG -> assembler.accept(p)?.let { _frames.tryEmit(it) }
+                            // Frames still in flight after `stop live` are dropped, so the replay cache stays empty while stopped.
+                            V720.CMD_JPEG -> assembler.accept(p)?.let { if (s.liveOn) { s.lastFrameAt = currentTimeMillis(); _frames.tryEmit(it) } }
                             V720.CMD_G711 -> v720AudioPayload(p)?.takeIf { it.isNotEmpty() }?.let { _audio.tryEmit(ALaw.decode(it)) }
                             V720.CMD_HEARTBEAT -> {
                                 val sentAt = clock.heartbeatSentAt
                                 if (sentAt > 0) { lastRttMs = currentTimeMillis() - sentAt; clock.heartbeatSentAt = 0 }
                                 else s.write(V720Messages.heartbeat())
                             }
-                            V720.CMD_JSON -> p.json()?.let(::handleJson)
+                            V720.CMD_JSON -> p.json()?.let { j ->
+                                if (s.sdOpen && j.int("code") in V720.CODE_SD_DATE_LIST..V720.CODE_SD_STOP_STREAM_RSP + 4) s.sd.trySend(p) else handleJson(j)
+                            }
+                            V720.CMD_XML, V720.CMD_AVI -> if (s.sdOpen) s.sd.trySend(p)
                             V720.CMD_LIVE_MOTION -> answered.complete(Unit)
                             else -> Unit
                         }
@@ -281,13 +446,26 @@ class V720Integration(
                 onOnline()
                 log(LogDirection.IN, "${config.name} online · V720 ${s.target}${device.firmwareVersion?.let { " fw $it" } ?: ""}")
 
-                // Stream only while someone watches or listens.
+                // Stream only while someone watches or listens, and not during SD transfers. Losing the last viewer stops the
+                // camera only after [stopGraceMs], so handing the stream from one view to another (inline → fullscreen dialog)
+                // never sends `stop` + `start` back to back — real cameras can drop a start that follows a stop at once.
                 launch {
-                    combine(_frames.subscriptionCount, _audio.subscriptionCount) { f, a -> f + a > 0 }
+                    combine(_frames.subscriptionCount, _audio.subscriptionCount, _sd) { f, a, sd ->
+                        when { sd.busy -> LiveDemand.SD; f + a > 0 -> LiveDemand.ON; else -> LiveDemand.OFF }
+                    }
                         .distinctUntilChanged()
-                        .collect { want ->
-                            s.write(if (want) V720Messages.startLive(s.target) else V720Messages.stopLive(s.target))
-                            log(LogDirection.OUT, "${config.name}: ${if (want) "start" else "stop"} live")
+                        .collectLatest { want ->
+                            when (want) {
+                                LiveDemand.ON -> {
+                                    if (!s.liveOn) s.startLive()
+                                    while (true) {
+                                        delay(liveRetryMs)
+                                        if (currentTimeMillis() - s.lastFrameAt > liveRetryMs) s.startLive()
+                                    }
+                                }
+                                LiveDemand.OFF -> { delay(stopGraceMs); s.stopLive() }
+                                LiveDemand.SD -> s.stopLive()
+                            }
                         }
                 }
 
@@ -307,6 +485,11 @@ class V720Integration(
 
     private fun log(dir: LogDirection, msg: String) = logger.log(LogChannel.SYSTEM, dir, msg, source = RepositorySource.LIVE)
 }
+
+private enum class LiveDemand { ON, OFF, SD }
+
+/** Upper bound for one downloaded SD recording (a one-minute file is ≈ 12 MB). */
+private const val MAX_SD_FILE = 256L * 1024 * 1024
 
 /** Timestamps shared between a session's reader coroutine (writes RX time) and its heartbeat loop (writes send time). */
 private class SessionClock {

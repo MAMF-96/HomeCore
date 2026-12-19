@@ -11,6 +11,12 @@ import com.homecore.smarthome.model.AutomationAction
 import com.homecore.smarthome.model.CameraProtocol
 import com.homecore.smarthome.model.CameraAction
 import com.homecore.smarthome.integration.camera.v720.V720Streams
+import com.homecore.smarthome.integration.camera.v720.V720SdTransfer
+import com.homecore.smarthome.media.saveVideoBytes
+import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlin.test.assertContentEquals
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlin.test.assertNotNull
@@ -156,6 +162,50 @@ class LocalHubLiveTest {
             println("✓ V720 ${v720Frames.map { it.size }} JPEG bytes + ${v720Audio.size}×${v720Audio.first().size} PCM samples")
             hub.sendCommand(DeviceCommand(nax.id, cameraAction = CameraAction.IR_ON)).getOrThrow()
             waitFor("V720 IR on") { l -> l.named("Nax Cam").irLedOn == true }
+            // V720 SD card over the same session: 400 dates → 402 + cmd-8 XML catalogue → 404 size → 406 + cmd-7 chunks → 408.
+            assertEquals(true, v720.sdState.value.present, "base info sdDevStatus")
+            val sdFiles = withTimeout(15_000) { v720.listSdFiles() }
+            println("✓ V720 SD: ${sdFiles.map { it.path }}")
+            assertEquals(listOf("/20260105/16/38.avi", "/20260105/16/37.avi", "/20260105/16/36.avi", "/20260104/09/00.avi"), sdFiles.map { it.path })
+            val sdDone = withTimeout(20_000) { v720.downloadSdFile(sdFiles.first()).toList().last() } as V720SdTransfer.Done
+            val avi = sdDone.bytes
+            assertEquals(sdDone.file.size, avi.size.toLong(), "downloaded the announced size")
+            assertTrue(avi.size > 4096 * 2, "spans several 4096-byte chunks")
+            assertEquals("RIFF", avi.copyOfRange(0, 4).decodeToString()); assertEquals("AVI ", avi.copyOfRange(8, 12).decodeToString())
+            fun le(o: Int) = (avi[o].toInt() and 0xFF) or ((avi[o + 1].toInt() and 0xFF) shl 8) or ((avi[o + 2].toInt() and 0xFF) shl 16) or ((avi[o + 3].toInt() and 0xFF) shl 24)
+            assertEquals(avi.size - 8, le(4))
+            val sdFrames = mutableListOf<ByteArray>()
+            run {
+                var i = 12
+                while (i + 8 <= avi.size) {
+                    val id = avi.copyOfRange(i, i + 4).decodeToString(); val n = le(i + 4)
+                    when (id) { "LIST" -> { i += 12; continue }; "00dc" -> sdFrames += avi.copyOfRange(i + 8, i + 8 + n) }
+                    i += 8 + n + (n and 1)
+                }
+            }
+            assertEquals(60, sdFrames.size, "AVI movi frames")
+            assertTrue(sdFrames.all { javax.imageio.ImageIO.read(java.io.ByteArrayInputStream(it)) != null }, "SD AVI frames decode")
+            val mediaDir = java.nio.file.Files.createTempDirectory("homecore-media").toFile()
+            System.setProperty("homecore.media.dir", mediaDir.absolutePath)
+            val savedSd = com.homecore.smarthome.media.MediaSaver.saveVideoBytes("sd_${sdDone.file.name}.avi", avi)
+            assertContentEquals(avi, java.io.File(savedSd.ref).readBytes())
+            println("✓ V720 SD download ${avi.size} B → ${savedSd.location}")
+            // Live view resumes after the SD session (the integration re-sends start while someone watches).
+            val after = withTimeout(10_000) { v720.frames.drop(1).first() }
+            assertTrue(isJpeg(after), "V720 live resumed after SD")
+            // Record ~1 s of live V720 frames + audio into an AVI the way the app's Record button does.
+            val rec = com.homecore.smarthome.media.AviMjpegWriter(com.homecore.smarthome.media.MemoryAppendStore(), withAudio = true)
+            withTimeoutOrNull(1_500) {
+                coroutineScope {
+                    launch { v720.audio.collect { rec.addAudio(it) } }
+                    v720.frames.collect { rec.addVideoFrame(it, System.currentTimeMillis()) }
+                }
+            }
+            val recBytes = java.io.ByteArrayOutputStream().also { os -> rec.finish { b, o, n -> os.write(b, o, n) } }.toByteArray()
+            val savedRec = com.homecore.smarthome.media.MediaSaver.saveVideoBytes("rec.avi", recBytes)
+            assertTrue(rec.videoFrames >= 5 && rec.fps in 3.0..30.0, "recorded ${rec.videoFrames} frames @ ${rec.fps}")
+            println("✓ V720 recording ${rec.videoFrames} frames @ ${(rec.fps * 10).toInt() / 10.0} fps, ${recBytes.size} B → ${savedRec.location}")
+            mediaDir.deleteRecursively()
             assertTrue(hub.integrations.value.all { it.health == IntegrationHealth.Online }, hub.integrations.value.joinToString { "${it.config.name}=${it.health}" })
             assertEquals(DeviceType.LIGHT, all.named("Kitchen Bulb").type)
             assertEquals(22.5, all.named("Hall Sensor").temperatureC)
