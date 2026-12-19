@@ -5,6 +5,7 @@ import {
   Globe,
   Link2,
   Moon,
+  Plus,
   RefreshCw,
   Server,
   ShieldAlert,
@@ -17,9 +18,12 @@ import {
 import { STRINGS } from '../i18n/strings';
 import type {
   AssistantId,
+  BackendType,
   DebugLogEntry,
   HubConfig,
+  IntegrationKind,
   Language,
+  LocalIntegration,
   PreferencesState,
   ThemeMode,
   VoiceIntegration,
@@ -28,11 +32,15 @@ import type {
 interface SettingsViewProps {
   prefs: PreferencesState;
   integrations: VoiceIntegration[];
+  localIntegrations: LocalIntegration[];
   logs: DebugLogEntry[];
   onUpdatePrefs: (patch: Partial<PreferencesState>) => void;
   onSaveHubConfig: (config: HubConfig) => void;
   onToggleIntegration: (id: AssistantId) => void;
   onSyncIntegration: (id: AssistantId) => void;
+  onToggleLocalIntegration: (id: string) => void;
+  onRemoveLocalIntegration: (id: string) => void;
+  onAddLocalIntegration: (kind: IntegrationKind, name: string, host: string, port: number) => void;
   onTestHub: () => void;
   onSimulateAlexa: () => void;
   onSimulateGoogle: () => void;
@@ -42,14 +50,28 @@ interface SettingsViewProps {
   versionTapCount: number;
 }
 
+const INTEGRATION_DEFAULTS: Record<IntegrationKind, { label: string; port: number; color: string }> = {
+  MQTT: { label: 'MQTT Broker', port: 1883, color: '#8B7CF6' },
+  SHELLY: { label: 'Shelly', port: 80, color: '#4FD8EB' },
+  TASMOTA: { label: 'Tasmota', port: 80, color: '#FFB74D' },
+  ESPHOME: { label: 'ESPHome', port: 80, color: '#5BE3A8' },
+  CAMERA: { label: 'IP Camera', port: 80, color: '#FF6B6B' },
+  V720: { label: 'V720 (AP)', port: 6123, color: '#FF6B6B' },
+  PV_NOVATEK: { label: 'PV / LawMate', port: 80, color: '#FF6B6B' },
+};
+
 export function SettingsView({
   prefs,
   integrations,
+  localIntegrations,
   logs,
   onUpdatePrefs,
   onSaveHubConfig,
   onToggleIntegration,
   onSyncIntegration,
+  onToggleLocalIntegration,
+  onRemoveLocalIntegration,
+  onAddLocalIntegration,
   onTestHub,
   onSimulateAlexa,
   onSimulateGoogle,
@@ -61,8 +83,12 @@ export function SettingsView({
   const t = STRINGS[prefs.language];
   const [hubDraft, setHubDraft] = useState<HubConfig>(prefs.hubConfig);
   const [hubSaved, setHubSaved] = useState(false);
-  const [logFilter, setLogFilter] = useState<'ALL' | 'Alexa' | 'Google' | 'Siri' | 'ERROR'>('ALL');
+  const [logFilter, setLogFilter] = useState<'ALL' | 'Camera' | 'Alexa' | 'Google' | 'Siri' | 'ERROR'>('ALL');
   const [copiedLogId, setCopiedLogId] = useState<string | null>(null);
+  const [addingInt, setAddingInt] = useState(false);
+  const [intKind, setIntKind] = useState<IntegrationKind>('SHELLY');
+  const [intName, setIntName] = useState('');
+  const [intHost, setIntHost] = useState('192.168.1.50');
 
   const visibleLogs = logs.filter((entry) => {
     if (logFilter === 'ALL') return true;
@@ -91,24 +117,22 @@ export function SettingsView({
 
   return (
     <div className="space-y-8 max-w-5xl">
-      <div>
-        <h1 className="font-display text-2xl font-semibold tracking-tight text-slate-900 dark:text-white">
-          {t.settingsTitle}
-        </h1>
-      </div>
+      <h1 className="font-display text-2xl font-bold tracking-tight text-slate-900 dark:text-[#E8ECF6]">
+        {t.settingsTitle}
+      </h1>
 
       {/* Appearance & Locale */}
       <section className="glass-surface rounded-2xl p-6 space-y-5">
         <div className="flex items-center gap-2.5">
-          <Globe className="h-4 w-4 text-amber-500" />
-          <h2 className="font-display text-base font-semibold text-slate-900 dark:text-white">
+          <Globe className="h-4 w-4 text-[#006A7A] dark:text-[#4FD8EB]" />
+          <h2 className="font-display text-base font-semibold text-slate-900 dark:text-[#E8ECF6]">
             {t.appearanceTitle}
           </h2>
         </div>
 
         <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
           <div className="flex items-center justify-between gap-4">
-            <span className="text-sm text-slate-700 dark:text-slate-200">{t.themeLabel}</span>
+            <span className="text-sm text-slate-700 dark:text-[#E8ECF6]">{t.themeLabel}</span>
             <div className="inline-flex items-center gap-1 rounded-xl bg-slate-200/70 dark:bg-white/6 p-1">
               {(['dark', 'light'] as ThemeMode[]).map((mode) => (
                 <button
@@ -118,8 +142,8 @@ export function SettingsView({
                   className={[
                     'flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap',
                     prefs.theme === mode
-                      ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-white shadow-sm'
-                      : 'text-slate-600 dark:text-slate-400',
+                      ? 'bg-white dark:bg-[#1A2236] text-slate-900 dark:text-[#4FD8EB] shadow-sm'
+                      : 'text-slate-600 dark:text-[#9AA6C2]',
                   ].join(' ')}
                 >
                   {mode === 'dark' ? <Moon className="h-3.5 w-3.5" /> : <Sun className="h-3.5 w-3.5" />}
@@ -130,7 +154,7 @@ export function SettingsView({
           </div>
 
           <div className="flex items-center justify-between gap-4">
-            <span className="text-sm text-slate-700 dark:text-slate-200">{t.languageLabel}</span>
+            <span className="text-sm text-slate-700 dark:text-[#E8ECF6]">{t.languageLabel}</span>
             <div className="inline-flex items-center gap-1 rounded-xl bg-slate-200/70 dark:bg-white/6 p-1">
               {(['en', 'ar'] as Language[]).map((lang) => (
                 <button
@@ -140,8 +164,8 @@ export function SettingsView({
                   className={[
                     'rounded-lg px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap',
                     prefs.language === lang
-                      ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-white shadow-sm'
-                      : 'text-slate-600 dark:text-slate-400',
+                      ? 'bg-white dark:bg-[#1A2236] text-slate-900 dark:text-[#4FD8EB] shadow-sm'
+                      : 'text-slate-600 dark:text-[#9AA6C2]',
                   ].join(' ')}
                 >
                   {lang === 'en' ? 'English (LTR)' : 'العربية (RTL)'}
@@ -152,72 +176,208 @@ export function SettingsView({
         </div>
       </section>
 
-      {/* Voice Assistants Integration */}
+      {/* Hub Backend Selector + Local Integrations */}
+      <section className="glass-surface rounded-2xl p-6 space-y-5">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h2 className="font-display text-base font-semibold text-slate-900 dark:text-[#E8ECF6]">
+              {t.integrationsTitle}
+            </h2>
+            <p className="mt-1 text-xs text-slate-500 dark:text-[#9AA6C2]">
+              {t.integrationsSubtitle}
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => setAddingInt((v) => !v)}
+            className="flex items-center gap-1.5 rounded-xl bg-[#006A7A] dark:bg-[#4FD8EB] px-3 py-2 text-xs font-semibold text-white dark:text-[#00222A] whitespace-nowrap"
+          >
+            <Plus className="h-3.5 w-3.5" />
+            {t.addIntegration}
+          </button>
+        </div>
+
+        {/* BackendType switcher matching SmartHomeModels.kt */}
+        <div className="inline-flex flex-wrap items-center gap-1 rounded-xl bg-slate-200/70 dark:bg-white/6 p-1">
+          {(
+            [
+              { id: 'LOCAL_HUB', label: 'Local Hub' },
+              { id: 'HOME_ASSISTANT', label: 'Home Assistant' },
+              { id: 'HOMECORE_HUB', label: 'HomeCore Hub' },
+            ] as Array<{ id: BackendType; label: string }>
+          ).map((b) => (
+            <button
+              key={b.id}
+              type="button"
+              onClick={() => {
+                const next = { ...hubDraft, backend: b.id };
+                setHubDraft(next);
+                onSaveHubConfig(next);
+              }}
+              className={[
+                'rounded-lg px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap',
+                prefs.hubConfig.backend === b.id
+                  ? 'bg-white dark:bg-[#1A2236] text-slate-900 dark:text-[#4FD8EB] shadow-sm'
+                  : 'text-slate-600 dark:text-[#9AA6C2]',
+              ].join(' ')}
+            >
+              {b.label}
+            </button>
+          ))}
+        </div>
+
+        {addingInt && (
+          <div className="grid grid-cols-1 sm:grid-cols-4 gap-2.5 pt-2">
+            <select
+              value={intKind}
+              onChange={(e) => setIntKind(e.target.value as IntegrationKind)}
+              className="h-10 rounded-xl border border-slate-300 dark:border-white/12 bg-white dark:bg-[#0E1422] px-3 text-xs text-slate-900 dark:text-white"
+            >
+              {(Object.keys(INTEGRATION_DEFAULTS) as IntegrationKind[]).map((k) => (
+                <option key={k} value={k}>
+                  {INTEGRATION_DEFAULTS[k].label}
+                </option>
+              ))}
+            </select>
+            <input
+              type="text"
+              value={intName}
+              onChange={(e) => setIntName(e.target.value)}
+              placeholder="Name"
+              className="h-10 rounded-xl border border-slate-300 dark:border-white/12 bg-white/80 dark:bg-[#070B14]/70 px-3 text-xs"
+            />
+            <input
+              type="text"
+              dir="ltr"
+              value={intHost}
+              onChange={(e) => setIntHost(e.target.value)}
+              placeholder="192.168.1.50"
+              className="h-10 rounded-xl border border-slate-300 dark:border-white/12 bg-white/80 dark:bg-[#070B14]/70 px-3 font-mono text-xs"
+            />
+            <button
+              type="button"
+              onClick={() => {
+                onAddLocalIntegration(
+                  intKind,
+                  intName.trim() || INTEGRATION_DEFAULTS[intKind].label,
+                  intHost.trim() || '192.168.1.50',
+                  INTEGRATION_DEFAULTS[intKind].port
+                );
+                setIntName('');
+                setAddingInt(false);
+              }}
+              className="h-10 rounded-xl bg-[#006A7A] dark:bg-[#4FD8EB] text-xs font-semibold text-white dark:text-[#00222A]"
+            >
+              Save
+            </button>
+          </div>
+        )}
+
+        <div className="divide-y divide-slate-200/70 dark:divide-white/8">
+          {localIntegrations.map((li) => (
+            <div key={li.id} className="flex flex-wrap items-center justify-between gap-3 py-3">
+              <div className="min-w-0">
+                <p className="text-sm font-semibold text-slate-900 dark:text-[#E8ECF6]">
+                  {li.name}{' '}
+                  <span className="font-mono text-[11px] font-normal text-slate-500 dark:text-[#9AA6C2]">
+                    · {li.kind}
+                  </span>
+                </p>
+                <p className="font-mono text-xs text-slate-500 dark:text-[#9AA6C2] tabular-nums">
+                  {li.host}:{li.port} ·{' '}
+                  <span
+                    className={
+                      li.enabled
+                        ? 'text-emerald-600 dark:text-[#5BE3A8]'
+                        : 'text-slate-500'
+                    }
+                  >
+                    {li.enabled ? `Online (${li.deviceCount} devices)` : 'Paused'}
+                  </span>
+                </p>
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={li.enabled}
+                  onClick={() => onToggleLocalIntegration(li.id)}
+                  className={[
+                    'relative h-6 w-11 rounded-full transition-colors',
+                    li.enabled ? 'bg-[#006A7A] dark:bg-[#4FD8EB]' : 'bg-slate-300 dark:bg-white/15',
+                  ].join(' ')}
+                >
+                  <span
+                    className={[
+                      'block h-4 w-4 rounded-full bg-white shadow transition-transform',
+                      li.enabled
+                        ? prefs.language === 'ar'
+                          ? '-translate-x-1'
+                          : 'translate-x-6'
+                        : prefs.language === 'ar'
+                        ? '-translate-x-6'
+                        : 'translate-x-1',
+                    ].join(' ')}
+                  />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onRemoveLocalIntegration(li.id)}
+                  className="rounded-lg p-1.5 text-slate-500 hover:bg-rose-500/15 hover:text-[#FF6B6B]"
+                >
+                  <Trash2 className="h-4 w-4" />
+                </button>
+              </div>
+            </div>
+          ))}
+        </div>
+      </section>
+
+      {/* Voice Assistants */}
       <section className="space-y-4">
         <div>
-          <h2 className="font-display text-lg font-semibold text-slate-900 dark:text-white">
+          <h2 className="font-display text-lg font-semibold text-slate-900 dark:text-[#E8ECF6]">
             {t.voiceAssistantsTitle}
           </h2>
-          <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+          <p className="mt-1 text-xs text-slate-500 dark:text-[#9AA6C2]">
             {t.voiceAssistantsSubtitle}
           </p>
         </div>
 
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
           {integrations.map((item) => (
-            <div
-              key={item.id}
-              className="glass-surface flex flex-col justify-between rounded-2xl p-5"
-            >
+            <div key={item.id} className="glass-surface flex flex-col justify-between rounded-2xl p-5">
               <div>
                 <div className="flex items-start justify-between gap-3">
                   <h3 className="font-display text-base font-semibold text-slate-900 dark:text-white">
                     {item.name}
                   </h3>
-                  <span
-                    className={[
-                      'text-xs font-medium',
-                      item.connected
-                        ? 'text-emerald-600 dark:text-emerald-400'
-                        : 'text-slate-500 dark:text-slate-400',
-                    ].join(' ')}
-                  >
+                  <span className={item.connected ? 'text-xs font-medium text-emerald-600 dark:text-[#5BE3A8]' : 'text-xs text-slate-500 dark:text-[#9AA6C2]'}>
                     {item.connected ? t.connected : t.notConnected}
                   </span>
                 </div>
-                <p className="mt-1.5 text-xs leading-relaxed text-slate-500 dark:text-slate-400">
+                <p className="mt-1.5 text-xs text-slate-500 dark:text-[#9AA6C2]">
                   {prefs.language === 'ar' ? item.subtitleAr : item.subtitle}
                 </p>
-                <p className="mt-2 font-mono text-[11px] text-slate-500 dark:text-slate-400 truncate" dir="ltr">
-                  {item.endpointUrl}
-                </p>
-                {item.connected && (
-                  <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
-                    {item.syncedDeviceCount} devices synced{item.lastSync ? ` · ${item.lastSync}` : ''}
-                  </p>
-                )}
               </div>
-
               <div className="mt-4 flex items-center gap-2 pt-3 border-t border-slate-200/70 dark:border-white/8">
                 <button
                   type="button"
                   onClick={() => onToggleIntegration(item.id)}
-                  className={[
-                    'flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-semibold transition-colors whitespace-nowrap',
+                  className={
                     item.connected
-                      ? 'border border-slate-300 dark:border-white/15 bg-transparent text-slate-700 dark:text-slate-200 hover:bg-slate-200/60 dark:hover:bg-white/8'
-                      : 'bg-amber-500 text-slate-950 hover:bg-amber-400',
-                  ].join(' ')}
+                      ? 'flex items-center gap-1.5 rounded-xl border border-slate-300 dark:border-white/15 px-3 py-1.5 text-xs font-medium text-slate-700 dark:text-[#E8ECF6]'
+                      : 'flex items-center gap-1.5 rounded-xl bg-[#006A7A] dark:bg-[#4FD8EB] px-3 py-1.5 text-xs font-semibold text-white dark:text-[#00222A]'
+                  }
                 >
                   {item.connected ? <Unlink2 className="h-3.5 w-3.5" /> : <Link2 className="h-3.5 w-3.5" />}
                   {item.connected ? t.disconnect : t.connect}
                 </button>
-
                 {item.connected && (
                   <button
                     type="button"
                     onClick={() => onSyncIntegration(item.id)}
-                    className="flex items-center gap-1.5 rounded-xl border border-slate-300 dark:border-white/15 bg-white/60 dark:bg-white/6 px-3.5 py-2 text-xs font-medium text-slate-800 dark:text-slate-100 hover:bg-slate-200/70 dark:hover:bg-white/12 transition-colors whitespace-nowrap"
+                    className="flex items-center gap-1.5 rounded-xl border border-slate-300 dark:border-white/15 px-3 py-1.5 text-xs font-medium text-slate-700 dark:text-[#E8ECF6]"
                   >
                     <RefreshCw className="h-3.5 w-3.5" />
                     {t.syncDevices}
@@ -232,183 +392,112 @@ export function SettingsView({
       {/* Hub & MQTT Broker Config */}
       <section className="glass-surface rounded-2xl p-6">
         <div className="flex items-center gap-2.5 mb-5">
-          <Server className="h-4 w-4 text-amber-500" />
-          <h2 className="font-display text-base font-semibold text-slate-900 dark:text-white">
+          <Server className="h-4 w-4 text-[#006A7A] dark:text-[#4FD8EB]" />
+          <h2 className="font-display text-base font-semibold text-slate-900 dark:text-[#E8ECF6]">
             {t.hubConfigTitle}
           </h2>
         </div>
 
         <form onSubmit={handleSaveHub} className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
           <label className="space-y-1.5">
-            <span className="text-xs font-medium text-slate-600 dark:text-slate-300">{t.brokerHost}</span>
-            <input
-              type="text"
-              dir="ltr"
-              value={hubDraft.brokerHost}
-              onChange={(e) => setHubDraft({ ...hubDraft, brokerHost: e.target.value })}
-              className="h-10 w-full rounded-xl border border-slate-300 dark:border-white/12 bg-white/80 dark:bg-slate-950/60 px-3 font-mono text-xs text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-amber-500/60"
-            />
+            <span className="text-xs font-medium text-slate-600 dark:text-[#9AA6C2]">{t.brokerHost}</span>
+            <input type="text" dir="ltr" value={hubDraft.brokerHost} onChange={(e) => setHubDraft({ ...hubDraft, brokerHost: e.target.value })} className="h-10 w-full rounded-xl border border-slate-300 dark:border-white/12 bg-white/80 dark:bg-[#070B14]/70 px-3 font-mono text-xs" />
           </label>
           <label className="space-y-1.5">
-            <span className="text-xs font-medium text-slate-600 dark:text-slate-300">{t.mqttPort}</span>
-            <input
-              type="number"
-              dir="ltr"
-              value={hubDraft.mqttPort}
-              onChange={(e) => setHubDraft({ ...hubDraft, mqttPort: Number(e.target.value) })}
-              className="h-10 w-full rounded-xl border border-slate-300 dark:border-white/12 bg-white/80 dark:bg-slate-950/60 px-3 font-mono text-xs tabular-nums text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-amber-500/60"
-            />
+            <span className="text-xs font-medium text-slate-600 dark:text-[#9AA6C2]">{t.mqttPort}</span>
+            <input type="number" dir="ltr" value={hubDraft.mqttPort} onChange={(e) => setHubDraft({ ...hubDraft, mqttPort: Number(e.target.value) })} className="h-10 w-full rounded-xl border border-slate-300 dark:border-white/12 bg-white/80 dark:bg-[#070B14]/70 px-3 font-mono text-xs tabular-nums" />
           </label>
           <label className="space-y-1.5">
-            <span className="text-xs font-medium text-slate-600 dark:text-slate-300">{t.httpPort}</span>
-            <input
-              type="number"
-              dir="ltr"
-              value={hubDraft.httpPort}
-              onChange={(e) => setHubDraft({ ...hubDraft, httpPort: Number(e.target.value) })}
-              className="h-10 w-full rounded-xl border border-slate-300 dark:border-white/12 bg-white/80 dark:bg-slate-950/60 px-3 font-mono text-xs tabular-nums text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-amber-500/60"
-            />
+            <span className="text-xs font-medium text-slate-600 dark:text-[#9AA6C2]">{t.httpPort}</span>
+            <input type="number" dir="ltr" value={hubDraft.httpPort} onChange={(e) => setHubDraft({ ...hubDraft, httpPort: Number(e.target.value) })} className="h-10 w-full rounded-xl border border-slate-300 dark:border-white/12 bg-white/80 dark:bg-[#070B14]/70 px-3 font-mono text-xs tabular-nums" />
           </label>
           <label className="space-y-1.5">
-            <span className="text-xs font-medium text-slate-600 dark:text-slate-300">{t.topicPrefix}</span>
-            <input
-              type="text"
-              dir="ltr"
-              value={hubDraft.topicPrefix}
-              onChange={(e) => setHubDraft({ ...hubDraft, topicPrefix: e.target.value })}
-              className="h-10 w-full rounded-xl border border-slate-300 dark:border-white/12 bg-white/80 dark:bg-slate-950/60 px-3 font-mono text-xs text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-amber-500/60"
-            />
+            <span className="text-xs font-medium text-slate-600 dark:text-[#9AA6C2]">{t.topicPrefix}</span>
+            <input type="text" dir="ltr" value={hubDraft.topicPrefix} onChange={(e) => setHubDraft({ ...hubDraft, topicPrefix: e.target.value })} className="h-10 w-full rounded-xl border border-slate-300 dark:border-white/12 bg-white/80 dark:bg-[#070B14]/70 px-3 font-mono text-xs" />
           </label>
           <div className="sm:col-span-2 lg:col-span-4 flex items-center justify-end gap-3 pt-1">
             {hubSaved && (
-              <span className="flex items-center gap-1 text-xs font-medium text-emerald-600 dark:text-emerald-400">
+              <span className="flex items-center gap-1 text-xs font-medium text-emerald-600 dark:text-[#5BE3A8]">
                 <Check className="h-3.5 w-3.5" /> Saved
               </span>
             )}
-            <button
-              type="submit"
-              className="rounded-xl bg-slate-900 dark:bg-white px-4 py-2 text-xs font-semibold text-white dark:text-slate-950 hover:opacity-90 transition-opacity"
-            >
+            <button type="submit" className="rounded-xl bg-slate-900 dark:bg-white px-4 py-2 text-xs font-semibold text-white dark:text-[#070B14]">
               {t.saveConfig}
             </button>
           </div>
         </form>
       </section>
 
-      {/* About / 5-tap Developer Mode Unlock */}
-      <section className="glass-surface rounded-2xl p-6">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-          <div>
-            <h2 className="font-display text-base font-semibold text-slate-900 dark:text-white">
-              {t.aboutTitle}
-            </h2>
-            <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-              {prefs.isDeveloperModeUnlocked
-                ? t.devModeUnlocked
-                : versionTapCount > 0
-                ? `${tapsRemaining} tap${tapsRemaining === 1 ? '' : 's'} remaining to unlock Developer Mode`
-                : t.tapToUnlock}
-            </p>
-          </div>
-
-          <button
-            type="button"
-            onClick={onVersionTap}
-            className="rounded-xl border border-slate-300 dark:border-white/15 bg-white/70 dark:bg-white/6 px-4 py-2.5 font-mono text-xs font-medium tabular-nums text-slate-800 dark:text-slate-100 hover:border-amber-500/60 transition-colors whitespace-nowrap"
-          >
-            {t.appVersion}
-          </button>
+      {/* About / 5-tap Unlock */}
+      <section className="glass-surface rounded-2xl p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+        <div>
+          <h2 className="font-display text-base font-semibold text-slate-900 dark:text-[#E8ECF6]">
+            {t.aboutTitle}
+          </h2>
+          <p className="mt-1 text-xs text-slate-500 dark:text-[#9AA6C2]">
+            {prefs.isDeveloperModeUnlocked
+              ? t.devModeUnlocked
+              : versionTapCount > 0
+              ? `${tapsRemaining} tap${tapsRemaining === 1 ? '' : 's'} remaining`
+              : t.tapToUnlock}
+          </p>
         </div>
+        <button
+          type="button"
+          onClick={onVersionTap}
+          className="rounded-xl border border-slate-300 dark:border-white/15 px-4 py-2.5 font-mono text-xs font-medium tabular-nums text-slate-800 dark:text-[#E8ECF6] hover:border-[#4FD8EB]"
+        >
+          {t.appVersion}
+        </button>
       </section>
 
-      {/* Developer Mode Section (Unlocked after 5 taps on App Version) */}
+      {/* Developer Mode Section */}
       {prefs.isDeveloperModeUnlocked && (
-        <section className="glass-surface-strong rounded-2xl p-6 space-y-6 ring-1 ring-amber-500/35">
+        <section className="glass-surface-strong rounded-2xl p-6 space-y-6 ring-1 ring-[#4FD8EB]/35">
           <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="flex items-center gap-2.5">
-              <Wrench className="h-4 w-4 text-amber-500" />
-              <h2 className="font-display text-lg font-semibold text-slate-900 dark:text-white">
+            <div className="flex items-center gap-2">
+              <Wrench className="h-4 w-4 text-[#4FD8EB]" />
+              <h2 className="font-display text-lg font-bold text-slate-900 dark:text-white">
                 {t.devModeTitle}
               </h2>
             </div>
-
-            <span className="font-mono text-xs font-medium text-amber-600 dark:text-amber-300">
-              Active Repo: {prefs.isMockModeEnabled ? 'MockSmartHomeRepository' : 'LiveSmartHomeRepository'}
+            <span className="font-mono text-xs text-[#006A7A] dark:text-[#4FD8EB]">
+              {prefs.isMockModeEnabled ? 'MockSmartHomeRepository' : 'LiveSmartHomeRepository'}
             </span>
           </div>
 
-          {/* Controls */}
-          <div className="space-y-5 divide-y divide-slate-200/70 dark:divide-white/8">
-            {/* Mock Mode toggle */}
+          <div className="space-y-4 divide-y divide-slate-200/70 dark:divide-white/8">
             <div className="flex items-center justify-between gap-4">
               <div>
-                <p className="text-sm font-semibold text-slate-900 dark:text-white">
-                  {t.mockModeToggle}
-                </p>
-                <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
-                  {t.mockModeDesc}
-                </p>
+                <p className="text-sm font-semibold text-slate-900 dark:text-white">{t.mockModeToggle}</p>
+                <p className="text-xs text-slate-500 dark:text-[#9AA6C2]">{t.mockModeDesc}</p>
               </div>
               <button
                 type="button"
                 role="switch"
                 aria-checked={prefs.isMockModeEnabled}
-                onClick={() =>
-                  onUpdatePrefs({
-                    isMockModeEnabled: !prefs.isMockModeEnabled,
-                    bannerDismissed: false,
-                  })
-                }
-                className={[
-                  'relative h-7 w-12 shrink-0 rounded-full transition-colors duration-200',
-                  prefs.isMockModeEnabled ? 'bg-amber-500' : 'bg-slate-300 dark:bg-white/15',
-                ].join(' ')}
+                onClick={() => onUpdatePrefs({ isMockModeEnabled: !prefs.isMockModeEnabled, bannerDismissed: false })}
+                className={`relative h-7 w-12 shrink-0 rounded-full transition-colors ${prefs.isMockModeEnabled ? 'bg-[#FFB74D]' : 'bg-slate-300 dark:bg-white/15'}`}
               >
-                <span
-                  className={[
-                    'block h-5 w-5 rounded-full bg-white shadow transition-transform duration-200',
-                    prefs.isMockModeEnabled
-                      ? prefs.language === 'ar'
-                        ? '-translate-x-1'
-                        : 'translate-x-6'
-                      : prefs.language === 'ar'
-                      ? '-translate-x-6'
-                      : 'translate-x-1',
-                  ].join(' ')}
-                />
+                <span className={`block h-5 w-5 rounded-full bg-white shadow transition-transform ${prefs.isMockModeEnabled ? 'translate-x-6' : 'translate-x-1'}`} />
               </button>
             </div>
 
-            {/* Simulated Latency Slider */}
-            <div className="pt-5">
-              <div className="flex items-center justify-between text-xs font-medium mb-2.5">
-                <span className="text-slate-700 dark:text-slate-200">{t.networkLatency}</span>
-                <span className="font-mono tabular-nums text-amber-600 dark:text-amber-300">
-                  {prefs.mockLatencyMs} ms
-                </span>
+            <div className="pt-4">
+              <div className="flex justify-between text-xs mb-2">
+                <span>{t.networkLatency}</span>
+                <span className="font-mono tabular-nums text-[#4FD8EB]">{prefs.mockLatencyMs} ms</span>
               </div>
-              <input
-                type="range"
-                min={0}
-                max={2000}
-                step={50}
-                disabled={!prefs.isMockModeEnabled}
-                value={prefs.mockLatencyMs}
-                onChange={(e) => onUpdatePrefs({ mockLatencyMs: Number(e.target.value) })}
-                className="control-slider w-full bg-slate-300 dark:bg-white/15 disabled:opacity-40"
-              />
+              <input type="range" min={0} max={2000} step={50} disabled={!prefs.isMockModeEnabled} value={prefs.mockLatencyMs} onChange={(e) => onUpdatePrefs({ mockLatencyMs: Number(e.target.value) })} className="control-slider w-full bg-slate-300 dark:bg-white/15 disabled:opacity-40" />
             </div>
 
-            {/* Simulate Error Toggle */}
-            <div className="pt-5 flex items-center justify-between gap-4">
+            <div className="pt-4 flex items-center justify-between gap-4">
               <div>
                 <p className="flex items-center gap-1.5 text-sm font-semibold text-slate-900 dark:text-white">
-                  <ShieldAlert className="h-4 w-4 text-rose-500" />
+                  <ShieldAlert className="h-4 w-4 text-[#FF6B6B]" />
                   {t.simulateErrors}
                 </p>
-                <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
-                  {t.simulateErrorsDesc}
-                </p>
+                <p className="text-xs text-slate-500 dark:text-[#9AA6C2]">{t.simulateErrorsDesc}</p>
               </div>
               <button
                 type="button"
@@ -416,153 +505,63 @@ export function SettingsView({
                 disabled={!prefs.isMockModeEnabled}
                 aria-checked={prefs.simulateErrors}
                 onClick={() => onUpdatePrefs({ simulateErrors: !prefs.simulateErrors })}
-                className={[
-                  'relative h-7 w-12 shrink-0 rounded-full transition-colors duration-200 disabled:opacity-40',
-                  prefs.simulateErrors ? 'bg-rose-500' : 'bg-slate-300 dark:bg-white/15',
-                ].join(' ')}
+                className={`relative h-7 w-12 shrink-0 rounded-full transition-colors disabled:opacity-40 ${prefs.simulateErrors ? 'bg-[#FF6B6B]' : 'bg-slate-300 dark:bg-white/15'}`}
               >
-                <span
-                  className={[
-                    'block h-5 w-5 rounded-full bg-white shadow transition-transform duration-200',
-                    prefs.simulateErrors
-                      ? prefs.language === 'ar'
-                        ? '-translate-x-1'
-                        : 'translate-x-6'
-                      : prefs.language === 'ar'
-                      ? '-translate-x-6'
-                      : 'translate-x-1',
-                  ].join(' ')}
-                />
+                <span className={`block h-5 w-5 rounded-full bg-white shadow transition-transform ${prefs.simulateErrors ? 'translate-x-6' : 'translate-x-1'}`} />
               </button>
             </div>
           </div>
 
-          {/* Diagnostic & Voice Simulation Buttons */}
-          <div className="flex flex-wrap items-center gap-2.5">
-            <button
-              type="button"
-              onClick={onTestHub}
-              className="rounded-xl border border-slate-300 dark:border-white/15 bg-white/70 dark:bg-white/6 px-3.5 py-2 text-xs font-medium text-slate-800 dark:text-slate-100 hover:bg-slate-200/70 dark:hover:bg-white/12 whitespace-nowrap"
-            >
-              {t.testHubBtn}
-            </button>
-            <button
-              type="button"
-              onClick={onSimulateAlexa}
-              className="rounded-xl bg-sky-500/15 px-3.5 py-2 text-xs font-semibold text-sky-700 dark:text-sky-300 hover:bg-sky-500/25 whitespace-nowrap"
-            >
-              {t.simAlexaBtn}
-            </button>
-            <button
-              type="button"
-              onClick={onSimulateGoogle}
-              className="rounded-xl bg-amber-500/15 px-3.5 py-2 text-xs font-semibold text-amber-700 dark:text-amber-300 hover:bg-amber-500/25 whitespace-nowrap"
-            >
-              {t.simGoogleBtn}
-            </button>
-            <button
-              type="button"
-              onClick={onSimulateSiri}
-              className="rounded-xl bg-slate-200/80 dark:bg-white/10 px-3.5 py-2 text-xs font-semibold text-slate-800 dark:text-slate-100 hover:bg-slate-300 dark:hover:bg-white/15 whitespace-nowrap"
-            >
-              {t.simSiriBtn}
-            </button>
+          <div className="flex flex-wrap gap-2">
+            <button type="button" onClick={onTestHub} className="rounded-xl border border-white/15 px-3 py-2 text-xs font-medium hover:bg-white/10">{t.testHubBtn}</button>
+            <button type="button" onClick={onSimulateAlexa} className="rounded-xl bg-[#4FD8EB]/15 px-3 py-2 text-xs font-semibold text-[#006A7A] dark:text-[#4FD8EB]">{t.simAlexaBtn}</button>
+            <button type="button" onClick={onSimulateGoogle} className="rounded-xl bg-[#FFB74D]/15 px-3 py-2 text-xs font-semibold text-amber-700 dark:text-[#FFB74D]">{t.simGoogleBtn}</button>
+            <button type="button" onClick={onSimulateSiri} className="rounded-xl bg-[#8B7CF6]/15 px-3 py-2 text-xs font-semibold text-[#5B4CC4] dark:text-[#8B7CF6]">{t.simSiriBtn}</button>
           </div>
 
-          {/* Live Debug & Traffic Console */}
-          <div className="rounded-2xl border border-slate-300/60 dark:border-white/10 bg-[#05080D] overflow-hidden">
+          <div className="rounded-2xl border border-white/10 bg-[#05080D] overflow-hidden">
             <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/10 px-4 py-2.5">
-              <div className="flex items-center gap-2 text-xs font-medium text-slate-200">
-                <Terminal className="h-3.5 w-3.5 text-amber-400" />
+              <span className="flex items-center gap-2 text-xs font-medium text-slate-200">
+                <Terminal className="h-3.5 w-3.5 text-[#4FD8EB]" />
                 {t.consoleTitle}
-              </div>
-
-              <div className="flex flex-wrap items-center gap-1.5">
-                {(['ALL', 'Alexa', 'Google', 'Siri', 'ERROR'] as const).map((f) => (
+              </span>
+              <div className="flex flex-wrap items-center gap-1">
+                {(['ALL', 'Camera', 'Alexa', 'Google', 'Siri', 'ERROR'] as const).map((f) => (
                   <button
                     key={f}
                     type="button"
                     onClick={() => setLogFilter(f)}
-                    className={[
-                      'rounded-md px-2 py-1 font-mono text-[11px] transition-colors',
-                      logFilter === f
-                        ? 'bg-amber-500 text-slate-950 font-semibold'
-                        : 'text-slate-400 hover:text-white',
-                    ].join(' ')}
+                    className={`rounded-md px-2 py-1 font-mono text-[11px] ${logFilter === f ? 'bg-[#4FD8EB] text-[#00222A] font-semibold' : 'text-slate-400 hover:text-white'}`}
                   >
                     {f}
                   </button>
                 ))}
-                <button
-                  type="button"
-                  onClick={onClearLogs}
-                  aria-label={t.clearLogs}
-                  className="ms-2 flex items-center gap-1 rounded-md px-2 py-1 text-[11px] text-slate-400 hover:bg-white/10 hover:text-white"
-                >
-                  <Trash2 className="h-3 w-3" />
+                <button type="button" onClick={onClearLogs} className="ms-1 px-2 py-1 text-[11px] text-slate-400 hover:text-white">
                   {t.clearLogs}
                 </button>
               </div>
             </div>
-
-            <div className="max-h-80 overflow-y-auto divide-y divide-white/5 p-3 font-mono text-[11px]" dir="ltr">
-              {visibleLogs.length === 0 ? (
-                <p className="py-6 text-center text-slate-500">
-                  No traffic logged yet. Toggle a device or simulate a voice directive.
-                </p>
-              ) : (
-                visibleLogs.map((entry) => (
-                  <div key={entry.id} className="py-2.5 px-1 space-y-1.5">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div className="flex items-center gap-2 min-w-0">
-                        <span className="text-slate-500 tabular-nums">{entry.timestamp}</span>
-                        <span
-                          className={
-                            entry.source === 'MOCK' ? 'text-amber-400' : 'text-sky-400'
-                          }
-                        >
-                          [{entry.source}]
-                        </span>
-                        <span
-                          className={
-                            entry.direction === 'ERROR'
-                              ? 'text-rose-400 font-semibold'
-                              : 'text-slate-300'
-                          }
-                        >
-                          {entry.channel}
-                        </span>
-                        <span className="text-slate-200 truncate">{entry.summary}</span>
-                        {entry.latencyMs !== undefined && (
-                          <span className="text-slate-500 tabular-nums">
-                            {entry.latencyMs}ms
-                          </span>
-                        )}
-                      </div>
-
-                      {entry.payload && (
-                        <button
-                          type="button"
-                          onClick={() => handleCopyPayload(entry.id, entry.payload!)}
-                          className="flex items-center gap-1 text-slate-400 hover:text-amber-300 shrink-0"
-                        >
-                          {copiedLogId === entry.id ? (
-                            <Check className="h-3 w-3" />
-                          ) : (
-                            <Copy className="h-3 w-3" />
-                          )}
-                          {copiedLogId === entry.id ? t.copied : 'JSON'}
-                        </button>
-                      )}
+            <div className="max-h-72 overflow-y-auto divide-y divide-white/5 p-3 font-mono text-[11px]" dir="ltr">
+              {visibleLogs.map((entry) => (
+                <div key={entry.id} className="py-2 space-y-1">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <span className="text-slate-500 tabular-nums">{entry.timestamp}</span>
+                      <span className={entry.source === 'MOCK' ? 'text-[#FFB74D]' : 'text-[#4FD8EB]'}>[{entry.source}]</span>
+                      <span className={entry.direction === 'ERROR' ? 'text-[#FF6B6B]' : 'text-slate-300'}>{entry.channel}</span>
+                      <span className="text-slate-200 truncate">{entry.summary}</span>
                     </div>
                     {entry.payload && (
-                      <pre className="rounded-lg bg-white/[0.03] p-2.5 text-[10.5px] leading-relaxed text-slate-400 overflow-x-auto">
-                        {entry.payload}
-                      </pre>
+                      <button type="button" onClick={() => handleCopyPayload(entry.id, entry.payload!)} className="text-slate-400 hover:text-[#4FD8EB] shrink-0">
+                        {copiedLogId === entry.id ? <Check className="h-3 w-3" /> : <Copy className="h-3 w-3" />}
+                      </button>
                     )}
                   </div>
-                ))
-              )}
+                  {entry.payload && (
+                    <pre className="rounded bg-white/[0.03] p-2 text-[10.5px] text-slate-400 overflow-x-auto">{entry.payload}</pre>
+                  )}
+                </div>
+              ))}
             </div>
           </div>
         </section>
