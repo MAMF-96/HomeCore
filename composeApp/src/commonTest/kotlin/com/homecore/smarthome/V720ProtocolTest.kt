@@ -3,7 +3,13 @@ package com.homecore.smarthome
 import com.homecore.smarthome.debug.DebugLogger
 import com.homecore.smarthome.integration.camera.v720.ALaw
 import com.homecore.smarthome.integration.camera.v720.V720
+import com.homecore.smarthome.integration.camera.v720.V720Accel
 import com.homecore.smarthome.integration.camera.v720.V720BaseInfo
+import com.homecore.smarthome.integration.camera.v720.V720CameraState
+import com.homecore.smarthome.integration.camera.v720.V720Commands
+import com.homecore.smarthome.integration.camera.v720.V720LiveMode
+import com.homecore.smarthome.integration.camera.v720.V720Wifi
+import com.homecore.smarthome.integration.camera.v720.V720WifiNetwork
 import com.homecore.smarthome.integration.camera.v720.V720FrameAssembler
 import com.homecore.smarthome.integration.camera.v720.V720Header
 import com.homecore.smarthome.integration.camera.v720.V720Integration
@@ -49,6 +55,7 @@ import kotlinx.serialization.json.jsonPrimitive
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
@@ -71,6 +78,7 @@ private fun apFragments(jpeg: ByteArray, chunk: Int = 1004): List<V720Packet> {
     return all.toList().chunked(chunk).mapIndexed { i, c -> V720Packet(V720.CMD_JPEG, c.toByteArray(), pkgId = i.toLong(), forwardId = V720.NULL_FORWARD_ID) }
 }
 
+@OptIn(kotlin.io.encoding.ExperimentalEncodingApi::class)
 class V720ProtocolTest {
     @Test
     fun decodesFakeServerRegistrationResponse() {
@@ -284,8 +292,9 @@ class V720ProtocolTest {
                     j?.get("code")?.jsonPrimitive?.int == 502 -> when ((j["content"] as JsonObject)["code"]!!.jsonPrimitive.int) {
                         4 -> json("""{"code":502 , "target": "22000C013F96", "content": { "code": 4, "IrLed": 0, "devPower": 88, "mirrorFlip": 0 , "version": "202212011602", "sdDevStatus": 1 } }""")
                         218 -> json("""{"code":502 ,"target": "22000C013F96", "content": { "code": 218 , "sdDevStatus":1}}""")
-                        3 -> live = true
+                        3 -> { live = true; send(V720Packet(10, byteArrayOf(120, 0, 16, -1, 0, 64), forwardId = ByteArray(8))) }
                         0 -> live = false
+                        211 -> json("""{"code":502,"target":"22000C013F96","content":{"code":211,"scanWifiBase64":"${kotlin.io.encoding.Base64.encode("HomeNet,-40\nCafe Free,-70".encodeToByteArray())}"}}""")
                     }
                 }
             }
@@ -447,6 +456,113 @@ class V720ProtocolTest {
             assertFalse(integration.sdState.value.busy)
             // Live view resumes afterwards.
             if (5023 !in codes.drop(codes.indexOf(408))) withTimeout(5_000) { while (3 !in toCam.liveCodes()) kotlinx.coroutines.delay(100) }
+            viewer.cancel()
+        }
+    }
+
+    // ---------------------------------------------------------------- talk-back, A-law encoder, feature commands
+
+    @Test
+    fun alawEncoderRoundTripsAndMatchesG711Vectors() {
+        for (a in 0..255) assertEquals(a, ALaw.encodeSample(ALaw.decodeSample(a)), "code $a")
+        assertEquals(0xD5, ALaw.encodeSample(0)); assertEquals(0x55, ALaw.encodeSample(-1))
+        assertEquals(0xAA, ALaw.encodeSample(32767)); assertEquals(0x2A, ALaw.encodeSample(-32768))
+        // Companding error stays within one quantisation step of the segment (≤ 1/16 of the magnitude, floor 16).
+        for (p in -32768..32767 step 7) {
+            val back = ALaw.decodeSample(ALaw.encodeSample(p))
+            assertTrue(kotlin.math.abs(back - p) <= maxOf(16, kotlin.math.abs(p) / 16), "pcm $p -> $back")
+        }
+        val pcm = ShortArray(640) { (it * 50 - 16000).toShort() }
+        assertContentEquals(ALaw.encode(pcm), ALaw.encodePcm16le(ByteArray(1280) { i -> if (i % 2 == 0) pcm[i / 2].toByte() else (pcm[i / 2].toInt() shr 8).toByte() }))
+        assertEquals(pcm.size, ALaw.encode(pcm).size)
+    }
+
+    @Test
+    fun talkFrameHasTheDocumentedHeader() {
+        val a = ByteArray(640) { (it % 251).toByte() }
+        // 640 = 0x280 payload, cmd 4, msgFlag 0, dealFlag 0, forwardId ASCII "00000000", pkgId 0 (docs/protocols/v720-talkback.md).
+        assertContentEquals(hex("80020000 0400 00 00 3030303030303030 00000000") + a, V720Messages.talkFrame(a).encode())
+        assertFailsWith<IllegalArgumentException> { V720Messages.talkFrame(ByteArray(100)) }
+    }
+
+    @Test
+    fun encodesFeatureCommandsByteExact() {
+        val id = "22000C013F96"
+        fun json(c: com.homecore.smarthome.integration.camera.v720.V720Command) = V720Messages.command(id, c).payload.decodeToString()
+        assertEquals("""{"code":502,"content":{"code":212,"devTarget":"$id","motorState":3}}""", json(V720Commands.ptz(V720Commands.PTZ_UP)))
+        assertEquals("""{"code":502,"content":{"code":212,"devTarget":"$id","motorState":0}}""", json(V720Commands.ptz(V720Commands.PTZ_STOP)))
+        assertEquals("""{"code":502,"content":{"code":201,"devTarget":"$id","speedGrade":2}}""", json(V720Commands.quality(2)))
+        assertEquals("""{"code":502,"content":{"code":210,"devTarget":"$id","instLed":0}}""", json(V720Commands.statusLed(false)))
+        assertEquals("""{"code":502,"content":{"code":220,"devTarget":"$id","ledEI":1}}""", json(V720Commands.fillLight(true)))
+        assertEquals("""{"code":502,"content":{"code":205,"devTarget":"$id","moveAlert":1}}""", json(V720Commands.motionDetection(true)))
+        assertEquals("""{"code":502,"content":{"code":206,"devTarget":"$id","moveGrade":3}}""", json(V720Commands.motionSensitivity(3)))
+        assertEquals("""{"code":502,"content":{"code":203,"devTarget":"$id","sdMoveMode":4}}""", json(V720Commands.sdRecordMode(4)))
+        assertEquals("""{"code":502,"content":{"code":207,"devTarget":"$id"}}""", json(V720Commands.sdFormat()))
+        assertEquals("""{"code":502,"content":{"code":224,"devTarget":"$id"}}""", json(V720Commands.powerOff()))
+        assertEquals("""{"code":502,"content":{"code":223,"devTarget":"$id"}}""", json(V720Commands.battery()))
+        assertEquals("""{"code":502,"content":{"code":211,"devTarget":"$id"}}""", json(V720Commands.wifiScan()))
+        assertEquals("""{"code":502,"content":{"code":204,"devTarget":"$id","p":"pw d","s":"Home"}}""", json(V720Commands.setWifi("Home", "pw d")))
+        assertEquals("""{"code":502,"content":{"code":221,"devTarget":"$id","setApPwd":"12345678"}}""", json(V720Commands.setApPassword("12345678")))
+        assertEquals("""{"code":502,"content":{"code":208,"devTarget":"$id"}}""", json(V720Commands.switchToAp()))
+        assertEquals("""{"code":502,"content":{"camId":1,"code":222,"devTarget":"$id"}}""", json(V720Commands.selectCamera(1)))
+        assertEquals("""{"code":502,"content":{"code":251,"devTarget":"$id","setSpkVol":70}}""", json(V720Commands.speakerVolume(70)))
+        assertTrue(V720Commands.speakerVolume(70).experimental && V720Commands.pirAlert(true).experimental && !V720Commands.ptz(1).experimental)
+        assertEquals("""{"code":502,"content":{"code":213,"devTarget":"$id","pirAlert":1}}""", json(V720Commands.pirAlert(true)))
+        assertEquals("""{"code":502,"content":{"code":245,"devTarget":"$id","setTimeZone":"Asia/Riyadh"}}""", json(V720Commands.timeZone("Asia/Riyadh")))
+        // Live modes: 1 audio only, 2 video only, 3 both.
+        assertEquals("""{"code":502,"content":{"code":1,"devTarget":"$id"}}""", V720Messages.startLive(id, V720LiveMode.AUDIO_ONLY).payload.decodeToString())
+        assertEquals("""{"code":502,"content":{"code":2,"devTarget":"$id"}}""", V720Messages.startLive(id, V720LiveMode.VIDEO_ONLY).payload.decodeToString())
+        assertEquals("""{"code":502,"content":{"code":3,"devTarget":"$id"}}""", V720Messages.startLive(id).payload.decodeToString())
+        assertContentEquals(header(json(V720Commands.ptz(1)).length, 0) + json(V720Commands.ptz(1)).encodeToByteArray(), V720Messages.command(id, V720Commands.ptz(1)).encode())
+    }
+
+    @Test
+    fun parsesStateWifiScanAndGsensor() {
+        val content = V720Json.parseToJsonElement("""{"code":4,"IrLed":0,"moveAlert":1,"moveGrade":2,"motorStatus":1,"instLed":1,"ledEI":0,"speedGrade":2,"version":"x"}""").jsonObject
+        val st = V720CameraState(V720CameraState.fieldsOf(content))
+        assertEquals(true, st.flag("moveAlert")); assertEquals(2, st.int("moveGrade")); assertEquals(false, st.flag("ledEI")); assertTrue(st.hasPtz)
+        assertFalse(st.isDual); assertNull(st.int("version")); assertFalse("code" in st.fields)
+        assertEquals(false, st.with(mapOf("moveAlert" to "0")).flag("moveAlert"))
+        assertFalse(V720CameraState(mapOf("motorStatus" to "0")).hasPtz)
+
+        fun b64(s: String) = kotlin.io.encoding.Base64.encode(s.encodeToByteArray())
+        fun scan(s: String) = V720Wifi.parseScan(V720Json.parseToJsonElement("""{"code":211,"scanWifiBase64":"${b64(s)}"}""").jsonObject)
+        assertEquals(listOf(V720WifiNetwork("Home", -40), V720WifiNetwork("Cafe", -70), V720WifiNetwork("Open")), scan("Cafe,-70\r\nHome,-40\nOpen\n\nHome,-90"))
+        assertEquals(listOf(V720WifiNetwork("A", -30), V720WifiNetwork("B")), scan("""[{"ssid":"B"},{"ssid":"A","rssi":-30}]"""))
+        assertEquals(listOf(V720WifiNetwork("X")), scan("""["X"]"""))
+        assertEquals(emptyList(), V720Wifi.parseScan(V720Json.parseToJsonElement("""{"code":211}""").jsonObject))
+
+        assertEquals(V720Accel(120, -240, 16384), V720Accel.parse(byteArrayOf(120, 0, 16, -1, 0, 64)))
+        assertNull(V720Accel.parse(ByteArray(3)))
+    }
+
+    @Test
+    fun sendsTalkFramesCommandsAndScansWifiAgainstFakeCamera() = runTest {
+        withFakeCamera { integration, toCam, _ ->
+            val id = "22000C013F96"
+            // Talk-back: the frame the app sends is exactly the documented bytes.
+            val a = ByteArray(640) { (it * 3).toByte() }
+            integration.sendTalkFrame(a)
+            var talk: V720Packet
+            do { talk = toCam.receive() } while (talk.cmd != V720.CMD_G711)
+            assertContentEquals(hex("80020000 0400 00 00 3030303030303030 00000000") + a, talk.encode())
+            // Settings: applied at once to `info`, sent as 502, followed by a base-info refresh.
+            assertEquals(null, integration.info.value.flag("moveAlert"))
+            integration.command(V720Commands.motionDetection(true))
+            assertEquals(true, integration.info.value.flag("moveAlert"))
+            var mv: V720Packet
+            do { mv = toCam.receive() } while ((mv.json()?.get("content") as? JsonObject)?.get("code")?.jsonPrimitive?.int != 205)
+            assertEquals("""{"code":502,"content":{"code":205,"devTarget":"$id","moveAlert":1}}""", mv.payload.decodeToString())
+            assertEquals(4, (toCam.receive().json()!!["content"] as JsonObject)["code"]!!.jsonPrimitive.int)
+            // Wi-Fi scan reply (scanWifiBase64) is decoded.
+            assertEquals(listOf(V720WifiNetwork("HomeNet", -40), V720WifiNetwork("Cafe Free", -70)), integration.scanWifi())
+            // Live mode change re-sends start live with the new code; G-sensor frames land in `accel`.
+            val viewer = CoroutineScope(Dispatchers.Default).launch { integration.frames.collect { } }
+            integration.frames.first()
+            integration.setLiveMode(V720LiveMode.VIDEO_ONLY)
+            var lm: V720Packet
+            do { lm = toCam.receive() } while ((lm.json()?.get("content") as? JsonObject)?.get("code")?.jsonPrimitive?.int != 2)
+            assertEquals(V720Accel(120, -240, 16384), withTimeout(3_000) { integration.accel.first { it != null } })
             viewer.cancel()
         }
     }

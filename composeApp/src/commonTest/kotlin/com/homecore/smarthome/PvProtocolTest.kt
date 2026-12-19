@@ -15,6 +15,7 @@ import com.homecore.smarthome.integration.camera.pv.PvCapabilities
 import com.homecore.smarthome.integration.camera.pv.PvSettings
 import com.homecore.smarthome.model.IntegrationConfig
 import com.homecore.smarthome.model.IntegrationKind
+import com.homecore.smarthome.media.captureFileName
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -82,6 +83,46 @@ class PvProtocolTest {
         assertEquals("/?custom=1&cmd=3004&str=pass%20word", Nvt.query(3004, str = "pass word"))
         assertEquals("2025-01-05", Nvt.dateStr(2025, 1, 5)); assertEquals("09:04:05", Nvt.timeStr(9, 4, 5))
         assertEquals("/sd/VIDEO/a.MP4", Nvt.httpPath("sd/VIDEO/a.MP4"))
+    }
+
+    @Test fun rejectsMaliciousCardPaths() {
+        for (bad in listOf(
+            "A:\\CARDV\\..\\..\\etc\\passwd", "../x.MOV", "sd/VIDEO/../../a.MP4", "A:\\CARDV\\.\\x.MOV",
+            "A:\\x.MOV?custom=1&cmd=3010", "A:\\x.MOV#frag", "A:\\a%2e%2e\\x.MOV", "sd/a&-cmd=format.MP4",
+            "http://evil.example/x.MOV", "//evil.example/x.MOV", "A:\\x\u0000.MOV", "A:\\x\nMOV", "", "A:\\",
+        )) {
+            assertFalse(Nvt.isSafePath(bad), bad)
+            assertFailsWith<NvtException>(bad) { Nvt.fileUrl("192.168.1.254", 80, bad) }
+        }
+        assertTrue(Nvt.isSafePath("A:\\CARDV\\MOVIE\\2025_0101_120000_001.MOV"))
+        assertTrue(Nvt.isSafePath("sd/VIDEO/a b-c.MP4"))
+        // Segments are URL-encoded; the default port is omitted.
+        assertEquals("http://192.168.1.254/CARDV/MOVIE/a%20b.MOV", Nvt.fileUrl("192.168.1.254", 80, "A:\\CARDV\\MOVIE\\a b.MOV"))
+        assertEquals("http://127.0.0.1:8085/CARDV/x.MOV?custom=1&cmd=4001",
+            Nvt.fileUrl("127.0.0.1", 8085, "A:\\CARDV\\x.MOV", listOf("custom" to "1", "cmd" to "4001")))
+        // Unsafe list entries are dropped, the rest kept.
+        val xml = "<File><NAME>ok.MOV</NAME><FPATH>A:\\CARDV\\ok.MOV</FPATH></File>" +
+            "<File><NAME>evil.MOV</NAME><FPATH>A:\\..\\evil.MOV</FPATH></File>" +
+            "<File><NAME>q.MOV</NAME><FPATH>A:\\q.MOV?x=1</FPATH></File>"
+        assertEquals(listOf("ok.MOV"), Nvt.parseFileList(xml).map { it.name })
+        assertEquals(listOf("sd/VIDEO/ok.MP4"), Hisi.parseFileList("sd/VIDEO/ok.MP4;sd/VIDEO/../x.MP4;sd/VIDEO/a.MP4&-x=1;"))
+        // Hisi query values are encoded (card paths keep their slashes).
+        assertEquals("a%26-cmd%3Dx%20y", Hisi.enc("a&-cmd=x y"))
+        assertEquals("sd/VIDEO/a.MP4", Hisi.enc("sd/VIDEO/a.MP4", keepSlash = true))
+    }
+
+    @Test fun redactsWifiPasswords() {
+        assertEquals("/?custom=1&cmd=3004&str=***", Nvt.redactedQuery(Nvt.CMD_WIFI_PASSWORD, str = "secret123"))
+        assertEquals("/?custom=1&cmd=4003&str=A:\\x.MOV", Nvt.redactedQuery(Nvt.CMD_DELETE, str = "A:\\x.MOV"))
+        assertEquals("/cgi-bin/hisnet/setwifi.cgi?&-wifikey=***", Hisi.redact("/cgi-bin/hisnet/setwifi.cgi?&-wifikey=se%26cret"))
+        assertEquals("/cgi-bin/hisnet/setwifi.cgi?&-wifikey=***&-x=1", Hisi.redact("/cgi-bin/hisnet/setwifi.cgi?&-wifikey=abc&-x=1"))
+    }
+
+    @Test fun sanitizesCaptureFileNames() {
+        val n = captureFileName("Cup", "SD_../..\\etc/passwd\u0001", "j/p\\g")
+        assertFalse(n.contains('/') || n.contains('\\') || n.contains("..") || n.any { it.code < 32 }, n)
+        assertEquals("HomeCore_Cup_SD_x.MOV.mov", captureFileName("Cup", "SD_x.MOV", "mov"))
+        assertTrue(captureFileName("Cup", "", "").endsWith("_file.bin"))
     }
 
     @Test fun decodesSplitAndBareEvents() {

@@ -10,7 +10,6 @@ import io.ktor.http.isSuccess
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
-import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
 
 /**
@@ -40,7 +39,14 @@ object Hisi {
     }
 
     /** `getdirfilelist.cgi` body: `;`-separated paths (entries of 5 chars or less are dropped, as in the vendor app). */
-    fun parseFileList(text: String): List<String> = text.split(';').map { it.trim() }.filter { it.length > 5 && !it.startsWith("var ") }
+    fun parseFileList(text: String): List<String> =
+        text.split(';').map { it.trim() }.filter { it.length > 5 && !it.startsWith("var ") && Nvt.isSafePath(it) }
+
+    /** Percent-encodes a query value; [keepSlash] leaves `/` as is (card paths, sent like the vendor app). */
+    fun enc(value: String, keepSlash: Boolean = false): String = Nvt.percentEncode(value, if (keepSlash) "-_.~/" else "-_.~")
+
+    /** [query] with the Wi-Fi key masked, for logs. */
+    fun redact(query: String): String = query.replace(Regex("(-wifikey=)[^&]*"), "$1***")
 
     /** `getfileinfo.cgi` (create, size, u8Flag) for one path → file entry. */
     fun file(path: String, info: Map<String, String>): PvFile = PvFile(
@@ -82,14 +88,15 @@ class HisiClient(
 
     suspend fun get(cgi: String, query: String = "", timeout: Long = timeoutMs): String = mutex.withLock {
         val path = "${Hisi.CGI}/$cgi?$query"
-        val body = withTimeout(timeout + 500) {
+        // withTimeoutOrNull: a TimeoutCancellationException escaping here would look like cancellation to callers.
+        val body = withTimeoutOrNull(timeout + 500) {
             val r = http.withoutRedirects().get(baseUrl + path) {
                 timeout { requestTimeoutMillis = timeout; connectTimeoutMillis = timeoutMs; socketTimeoutMillis = timeout }
             }
             if (!r.status.isSuccess()) throw NvtException("Camera answered HTTP ${r.status.value} to $cgi")
             r.readRawBytes().decodeToString()
-        }
-        onExchange(path, body)
+        } ?: throw NvtException("Camera did not answer $cgi (timeout)")
+        onExchange(Hisi.redact(path), body)
         body
     }
 
@@ -106,8 +113,8 @@ class HisiClient(
     suspend fun deviceAttr(): Map<String, String> = vars("getdeviceattr.cgi").also {
         if (it["softversion"] == null && it["model"] == null) throw NvtException("Not a HiSilicon camera")
     }
-    suspend fun register(phoneIp: String) = command("client.cgi", "&-operation=register&-ip=$phoneIp")
-    suspend fun unregister(phoneIp: String) = command("client.cgi", "&-operation=unregister&-ip=$phoneIp")
+    suspend fun register(phoneIp: String) = command("client.cgi", "&-operation=register&-ip=${Hisi.enc(phoneIp)}")
+    suspend fun unregister(phoneIp: String) = command("client.cgi", "&-operation=unregister&-ip=${Hisi.enc(phoneIp)}")
     /** capacity 0–100, charge, ac. */
     suspend fun battery(): Map<String, String> = vars("getbatterycapacity.cgi")
     suspend fun sd(): HisiSd = HisiSd.from(vars("getsdstatus.cgi"))
@@ -118,7 +125,7 @@ class HisiClient(
     suspend fun mic(): Boolean? = value("getcommparam.cgi", "&-type=AUDIO")?.let { it == "1" || it == "ON" }
     suspend fun setMic(on: Boolean) = command("setcommparam.cgi", "&-type=AUDIO&-value=${if (on) 1 else 0}")
     suspend fun mediaMode(): String? = value("getcamparam.cgi", "&-workmode=NORM_REC&-type=MEDIAMODE")
-    suspend fun setMediaMode(mode: String) = command("setcamparam.cgi", "&-workmode=NORM_REC&-type=MEDIAMODE&-value=$mode")
+    suspend fun setMediaMode(mode: String) = command("setcamparam.cgi", "&-workmode=NORM_REC&-type=MEDIAMODE&-value=${Hisi.enc(mode)}")
     suspend fun datestamp(): Boolean? = value("getcamparam.cgi", "&-workmode=NORM_REC&-type=OSD")?.let { it == "1" || it == "ON" }
     suspend fun setDatestamp(on: Boolean) = command("setcamparam.cgi", "&-workmode=NORM_REC&-type=OSD&-value=${if (on) 1 else 0}")
     suspend fun led(): Boolean? = vars("getled.cgi")["ledCtrol"]?.let { it == "1" || it == "ON" }
@@ -130,7 +137,7 @@ class HisiClient(
     suspend fun formatSd() = command("sdcommand.cgi", "-partition=1")
     suspend fun setWifiPassword(password: String) {
         require(password.length >= 8) { "Wi-Fi password needs at least 8 characters" }
-        command("setwifi.cgi", "&-wifikey=$password")
+        command("setwifi.cgi", "&-wifikey=${Hisi.enc(password)}")
     }
 
     /** VIDEO then PHOTO directories (count → list → per-file info), newest first. */
@@ -140,21 +147,24 @@ class HisiClient(
             val count = vars("getdirfilecount.cgi", "&-dir=$dir")["count"]?.toIntOrNull() ?: 0
             if (count <= 0) continue
             val paths = Hisi.parseFileList(get("getdirfilelist.cgi", "&-dir=$dir&-start=0&-end=$count", timeout = 10_000))
-            for (p in paths) out += Hisi.file(p, runCatchingCancellable { vars("getfileinfo.cgi", "-name=$p") }.getOrDefault(emptyMap()))
+            for (p in paths) out += Hisi.file(p, runCatchingCancellable { vars("getfileinfo.cgi", "-name=${Hisi.enc(p, keepSlash = true)}") }.getOrDefault(emptyMap()))
         }
         return out.sortedWith(compareByDescending<PvFile> { it.time }.thenByDescending { it.name })
     }
 
-    suspend fun deleteFile(file: PvFile) = command("deletefile.cgi", "-name=${file.path}")
+    suspend fun deleteFile(file: PvFile) {
+        if (!Nvt.isSafePath(file.path)) throw NvtException("Unsafe camera file path")
+        command("deletefile.cgi", "-name=${Hisi.enc(file.path, keepSlash = true)}")
+    }
 
-    fun fileUrl(file: PvFile): String = baseUrl + file.httpPath
-    fun download(file: PvFile): Flow<PvTransfer> = pvHttpDownload(http, fileUrl(file), file, timeoutMs)
+    /** URL of a card file (path segments encoded); throws [NvtException] for an unsafe path. */
+    fun fileUrl(file: PvFile): String = Nvt.fileUrl(host, port, file.path)
+    /** Holds the request lock for the whole transfer (one request at a time, like commands). */
+    fun download(file: PvFile): Flow<PvTransfer> = pvHttpDownload(http, fileUrl(file), file, timeoutMs, mutex)
 
-    /** The camera's `.THM` sidecar JPEG for a recording, when present. */
+    /** The camera's `.THM` sidecar JPEG for a recording, when present (≤ 2 MB, under the request lock). */
     suspend fun thumbnail(file: PvFile): ByteArray? = runCatchingCancellable {
-        withTimeoutOrNull(timeoutMs + 1_000) {
-            val r = http.withoutRedirects().get(baseUrl + Nvt.httpPath(Hisi.thumbPath(file.path))) { timeout { requestTimeoutMillis = timeoutMs; connectTimeoutMillis = timeoutMs } }
-            if (!r.status.isSuccess()) null else r.readRawBytes().takeIf { it.size > 3 && it[0] == 0xFF.toByte() && it[1] == 0xD8.toByte() }
-        }
+        val url = Nvt.fileUrl(host, port, Hisi.thumbPath(file.path))
+        mutex.withLock { pvFetchJpeg(http, url, timeoutMs) }
     }.getOrNull()
 }

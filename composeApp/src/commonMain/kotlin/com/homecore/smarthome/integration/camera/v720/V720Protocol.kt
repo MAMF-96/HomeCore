@@ -24,6 +24,8 @@ object V720 {
     const val CMD_JSON = 0
     const val CMD_JPEG = 1
     const val CMD_G711 = 4
+    /** Camera accelerometer sample: 3 × int16 LE (x, y, z). */
+    const val CMD_GSENSOR = 10
     /** SD-card file data (`P2P_UDP_CMD_AVI`): msgFlag 240, dealFlag 155, forwardId = devId[0..8], 4096-byte chunks. */
     const val CMD_AVI = 7
     /** XML payload (`P2P_UDP_CMD_XML`): the SD-card catalogue that follows a 403 reply. */
@@ -45,8 +47,35 @@ object V720 {
     const val CODE_CLOSE_A_CLOSE_V = 0
     const val CODE_OPEN_A_OPEN_V = 3
     const val CODE_BASE_INFO = 4
+    /** `502/{code:N}` with N = 1 / 2 selects audio-only / video-only live (docs/protocols/v720-features.md). */
+    const val CODE_OPEN_A_CLOSE_V = 1
+    const val CODE_CLOSE_A_OPEN_V = 2
+    const val CODE_SPEED_GRADE = 201
     const val CODE_IR_LED = 202
+    const val CODE_SD_MOVE_MODE = 203
     const val CODE_SET_WIFI = 204
+    const val CODE_MOVE_ALERT = 205
+    const val CODE_MOVE_GRADE = 206
+    const val CODE_SD_FORMAT = 207
+    const val CODE_SWITCH_TO_AP = 208
+    const val CODE_INST_LED = 210
+    const val CODE_WIFI_SCAN = 211
+    const val CODE_MOTOR = 212
+    const val CODE_PIR_ALERT = 213
+    const val CODE_IR_GRADE = 214
+    const val CODE_PIR_GRADE = 215
+    const val CODE_LED_EI = 220
+    const val CODE_SET_AP_PWD = 221
+    const val CODE_CAM_SELECT = 222
+    const val CODE_BATTERY = 223
+    const val CODE_POWER_OFF = 224
+    const val CODE_OTA = 233
+    const val CODE_IR_LIGHTING = 243
+    const val CODE_HUMAN_OSD = 244
+    const val CODE_TIME_ZONE = 245
+    const val CODE_TRACKER = 248
+    const val CODE_SPEAKER_VOLUME = 251
+    const val CODE_CAM_INVERTED = 256
     const val CODE_VIDEO_FLIP = 216
     const val CODE_SDCARD_STATUS = 218
     /** `{code:209, sdCardReco:0|1}`: stop/start continuous recording to the camera's SD card (fake_server.md table). */
@@ -79,6 +108,11 @@ object V720 {
     val ASCII_ZERO_FORWARD_ID: ByteArray = ByteArray(8) { '0'.code.toByte() }
     /** All-zero forward id, used by the 114/115 probes in the reference capture. */
     val NULL_FORWARD_ID: ByteArray = ByteArray(8)
+
+    /** Talk-back (phone mic → camera speaker): 1280 B of 8 kHz PCM16 = 80 ms → 640 B A-law in one `cmd 4` frame. */
+    const val TALK_PCM_BYTES = 1280
+    const val TALK_FRAME_BYTES = 640
+    const val TALK_FRAME_MS = 80
 
     /** End-of-frame trailer on the last JPEG packet: 1 byte (0) + u32 LE total frame size. */
     const val JPEG_TRAILER = 5
@@ -170,7 +204,8 @@ object V720Messages {
     fun baseInfo(target: String, unixTime: Long) = apCommand(buildJsonObject {
         put("code", V720.CODE_BASE_INFO); put("devTarget", target); put("unixTimer", unixTime)
     })
-    fun startLive(target: String) = apCommand(buildJsonObject { put("code", V720.CODE_OPEN_A_OPEN_V); put("devTarget", target) })
+    fun startLive(target: String, mode: V720LiveMode = V720LiveMode.AUDIO_VIDEO) =
+        apCommand(buildJsonObject { put("code", mode.code); put("devTarget", target) })
     fun stopLive(target: String) = apCommand(buildJsonObject { put("code", V720.CODE_CLOSE_A_CLOSE_V); put("devTarget", target) })
     fun irLed(target: String, on: Boolean) = apCommand(buildJsonObject {
         put("IrLed", if (on) 1 else 0); put("code", V720.CODE_IR_LED); put("devTarget", target)
@@ -185,6 +220,24 @@ object V720Messages {
     fun sdRecord(target: String, on: Boolean) = apCommand(buildJsonObject {
         put("code", V720.CODE_SD_RECORD); put("devTarget", target); put("sdCardReco", if (on) 1 else 0)
     })
+
+    /**
+     * `502/{code, <fields…>, devTarget}` for [V720Command]s: keys are written in ASCII order (what the vendor app's HashMap
+     * produces for the captured `IrLed`/`code`/`devTarget` and `code`/`devTarget`/`mirrorFlip` messages).
+     */
+    fun command(target: String, c: V720Command) = apCommand(buildJsonObject {
+        val all: Map<String, Any> = c.fields + ("code" to c.code) + ("devTarget" to target)
+        for (k in all.keys.sorted()) { val v = all.getValue(k); if (v is Int) put(k, v) else put(k, v.toString()) }
+    })
+
+    /**
+     * Talk-back frame: `cmd 4`, 640 A-law bytes, msgFlag 0, dealFlag 0, forwardId ASCII "00000000", pkgId 0
+     * (docs/protocols/v720-talkback.md). One every [V720.TALK_FRAME_MS] ms while the mic is held.
+     */
+    fun talkFrame(alaw: ByteArray): V720Packet {
+        require(alaw.size == V720.TALK_FRAME_BYTES) { "A talk frame is ${V720.TALK_FRAME_BYTES} A-law bytes, got ${alaw.size}" }
+        return V720Packet(V720.CMD_G711, alaw)
+    }
 
     // SD-card playback, byte-for-byte as the vendor app sends them in live-tcp.pcapng (intx82's Python sends `devTarget`
     // instead of `target`; the camera answers both, it does not check the target in AP mode).
@@ -271,6 +324,130 @@ data class V720BaseInfo(
                 sdRecording = i("sdCardReco")?.let { it != 0 },
             )
         }
+    }
+}
+
+/** Live stream selection: the `code` of `502/{code:N}` (0 closes). */
+enum class V720LiveMode(val code: Int, val audio: Boolean, val video: Boolean) {
+    AUDIO_VIDEO(V720.CODE_OPEN_A_OPEN_V, true, true),
+    AUDIO_ONLY(V720.CODE_OPEN_A_CLOSE_V, true, false),
+    VIDEO_ONLY(V720.CODE_CLOSE_A_OPEN_V, false, true),
+}
+
+/**
+ * A settings / control command the camera takes inside the `502` wrapper. [stateFields] are the base-info fields the command
+ * changes (applied optimistically, then confirmed by a fresh base-info request); [experimental] = cloud-only or unverified in AP mode.
+ */
+class V720Command(
+    val code: Int,
+    val fields: Map<String, Any> = emptyMap(),
+    val stateFields: Map<String, String> = emptyMap(),
+    val experimental: Boolean = false,
+    /** The camera drops the AP session afterwards (power off, Wi-Fi change, AP switch, format, …): nothing to refresh. */
+    val ends: Boolean = false,
+) {
+    init { require(fields.values.all { it is Int || it is String }) { "command fields are Int or String" } }
+    override fun toString() = "V720Command($code $fields)"
+}
+
+/** Builders for every AP-mode command in docs/protocols/v720-features.md. */
+object V720Commands {
+    private fun set(code: Int, field: String, v: Int, experimental: Boolean = false) =
+        V720Command(code, mapOf(field to v), mapOf(field to v.toString()), experimental)
+    private fun flag(code: Int, field: String, on: Boolean, experimental: Boolean = false) = set(code, field, if (on) 1 else 0, experimental)
+
+    /** `{code:212,motorState}`: 0 stop, 1 right, 2 left, 3 up, 4 down. */
+    const val PTZ_STOP = 0; const val PTZ_RIGHT = 1; const val PTZ_LEFT = 2; const val PTZ_UP = 3; const val PTZ_DOWN = 4
+    fun ptz(state: Int) = V720Command(V720.CODE_MOTOR, mapOf("motorState" to state.also { require(it in 0..4) }))
+    /** `{code:201,speedGrade}`: 1 = first option, 2 = second (HD). */
+    fun quality(grade: Int) = set(V720.CODE_SPEED_GRADE, "speedGrade", grade.also { require(it in 1..2) })
+    fun statusLed(on: Boolean) = flag(V720.CODE_INST_LED, "instLed", on)
+    fun fillLight(on: Boolean) = flag(V720.CODE_LED_EI, "ledEI", on)
+    fun motionDetection(on: Boolean) = flag(V720.CODE_MOVE_ALERT, "moveAlert", on)
+    fun motionSensitivity(grade: Int) = set(V720.CODE_MOVE_GRADE, "moveGrade", grade)
+    /** `{code:203,sdMoveMode}`: 0 full day, 1 on detection, 4 third option (values not fully enumerated). */
+    fun sdRecordMode(mode: Int) = set(V720.CODE_SD_MOVE_MODE, "sdMoveMode", mode)
+    fun sdFormat() = V720Command(V720.CODE_SD_FORMAT, ends = true)
+    fun powerOff() = V720Command(V720.CODE_POWER_OFF, ends = true)
+    fun battery() = V720Command(V720.CODE_BATTERY)
+    fun wifiScan() = V720Command(V720.CODE_WIFI_SCAN)
+    /** `{code:204,s,p}`: join a router (STA). The camera leaves AP mode. */
+    fun setWifi(ssid: String, password: String) = V720Command(V720.CODE_SET_WIFI, mapOf("s" to ssid, "p" to password), ends = true)
+    fun setApPassword(password: String) = V720Command(V720.CODE_SET_AP_PWD, mapOf("setApPwd" to password), ends = true)
+    fun switchToAp() = V720Command(V720.CODE_SWITCH_TO_AP, ends = true)
+    fun selectCamera(camId: Int) = set(V720.CODE_CAM_SELECT, "camId", camId)
+    /** Experimental: cloud MQTT setting, assumed to work inside the 502 wrapper. */
+    fun speakerVolume(volume: Int) = set(V720.CODE_SPEAKER_VOLUME, "setSpkVol", volume.coerceIn(0, 100), experimental = true)
+
+    // Cloud-only / unverified in AP mode: sent through 502 anyway, the firmware may ignore them.
+    fun pirAlert(on: Boolean) = flag(V720.CODE_PIR_ALERT, "pirAlert", on, experimental = true)
+    fun pirSensitivity(grade: Int) = set(V720.CODE_PIR_GRADE, "pirGrade", grade, experimental = true)
+    fun irGrade(grade: Int) = set(V720.CODE_IR_GRADE, "lightGrade", grade, experimental = true)
+    fun irLighting(v: Int) = set(V720.CODE_IR_LIGHTING, "irLighting", v, experimental = true)
+    fun imageInverted(on: Boolean) = flag(V720.CODE_CAM_INVERTED, "camInvertedDev", on, experimental = true)
+    fun humanOsd(on: Boolean) = flag(V720.CODE_HUMAN_OSD, "humanOsd", on, experimental = true)
+    fun tracker(on: Boolean) = flag(V720.CODE_TRACKER, "tracker", on, experimental = true)
+    fun timeZone(tz: String) = V720Command(V720.CODE_TIME_ZONE, mapOf("setTimeZone" to tz), experimental = true)
+    fun ota(url: String, version: String) = V720Command(V720.CODE_OTA, mapOf("devOtaPack" to url, "devOtaVersion" to version), experimental = true, ends = true)
+}
+
+/** Every flat field the camera reported in base info and later `502` replies (`IrLed`, `moveAlert`, `speedGrade`, …). */
+data class V720CameraState(val fields: Map<String, String> = emptyMap()) {
+    fun int(key: String): Int? = fields[key]?.trim()?.toIntOrNull()
+    fun flag(key: String): Boolean? = int(key)?.let { it != 0 }
+    fun has(key: String) = key in fields
+    /** `motorStatus` > 0: the camera has a pan/tilt motor. */
+    val hasPtz: Boolean get() = (int("motorStatus") ?: 0) > 0
+    /** The firmware reports `camId`: dual-lens camera. */
+    val isDual: Boolean get() = has("camId")
+    fun with(updates: Map<String, String>) = if (updates.isEmpty()) this else V720CameraState(fields + updates)
+
+    companion object {
+        private val skip = setOf("code", "devTarget", "scanWifiBase64")
+        /** Flat primitive fields of a `502` content object. */
+        fun fieldsOf(content: JsonObject): Map<String, String> =
+            content.entries.mapNotNull { (k, v) -> if (k in skip || v !is JsonPrimitive) null else k to v.content.trim() }.toMap()
+    }
+}
+
+/** Accelerometer sample (`cmd 10`, three int16 LE). */
+data class V720Accel(val x: Int, val y: Int, val z: Int) {
+    companion object {
+        fun parse(payload: ByteArray): V720Accel? {
+            if (payload.size < 6) return null
+            fun s16(o: Int) = ((payload[o].toInt() and 0xFF) or (payload[o + 1].toInt() shl 8)).toShort().toInt()
+            return V720Accel(s16(0), s16(2), s16(4))
+        }
+    }
+}
+
+data class V720WifiNetwork(val ssid: String, val signal: Int? = null)
+
+/** `502/{code:211}` reply: `scanWifiBase64` holds the router list (format unverified: JSON, or text lines `ssid[,rssi]`). */
+object V720Wifi {
+    @OptIn(kotlin.io.encoding.ExperimentalEncodingApi::class)
+    fun parseScan(content: JsonObject): List<V720WifiNetwork> {
+        val b64 = (content["scanWifiBase64"] as? JsonPrimitive)?.content?.trim().orEmpty()
+        if (b64.isEmpty()) return emptyList()
+        val text = runCatching { kotlin.io.encoding.Base64.Mime.decode(b64).decodeToString() }.getOrNull() ?: return emptyList()
+        val json = runCatching { V720Json.parseToJsonElement(text) }.getOrNull()
+        val nets = when {
+            json is kotlinx.serialization.json.JsonArray -> json.mapNotNull { e ->
+                when (e) {
+                    is JsonPrimitive -> V720WifiNetwork(e.content)
+                    is JsonObject -> (listOf("ssid", "s", "name", "SSID").firstNotNullOfOrNull { (e[it] as? JsonPrimitive)?.content })
+                        ?.let { V720WifiNetwork(it, listOf("rssi", "signal", "level").firstNotNullOfOrNull { k -> (e[k] as? JsonPrimitive)?.content?.toIntOrNull() }) }
+                    else -> null
+                }
+            }
+            else -> text.split('\n', '\r', '\u0000').mapNotNull { line ->
+                val t = line.trim().ifEmpty { return@mapNotNull null }
+                val comma = t.lastIndexOf(',')
+                val rssi = if (comma > 0) t.substring(comma + 1).trim().toIntOrNull() else null
+                V720WifiNetwork(if (rssi != null) t.substring(0, comma).trim() else t, rssi)
+            }
+        }
+        return nets.filter { it.ssid.isNotBlank() }.distinctBy { it.ssid }.sortedByDescending { it.signal ?: Int.MIN_VALUE }
     }
 }
 
@@ -414,6 +591,28 @@ object ALaw {
     }
 
     fun decode(alaw: ByteArray): ShortArray = ShortArray(alaw.size) { table[alaw[it].toInt() and 0xFF] }
+
+    private val segEnd = intArrayOf(0x1F, 0x3F, 0x7F, 0xFF, 0x1FF, 0x3FF, 0x7FF, 0xFFF)
+
+    /** 16-bit linear PCM → A-law (ITU-T G.711, same XOR-0x55 convention as [decodeSample]). */
+    fun encodeSample(pcm: Int): Int {
+        var v = pcm.coerceIn(-32768, 32767) shr 3
+        val mask: Int
+        if (v >= 0) mask = 0xD5 else { mask = 0x55; v = -v - 1 }
+        var seg = 0
+        while (seg < 8 && v > segEnd[seg]) seg++
+        if (seg >= 8) return 0x7F xor mask
+        var a = seg shl 4
+        a = a or if (seg < 2) (v shr 1) and 0x0F else (v shr seg) and 0x0F
+        return a xor mask
+    }
+
+    fun encode(pcm: ShortArray): ByteArray = ByteArray(pcm.size) { encodeSample(pcm[it].toInt()).toByte() }
+
+    /** Little-endian PCM16 bytes (as recorded by the microphone) → A-law, one byte per sample. */
+    fun encodePcm16le(pcm: ByteArray, count: Int = pcm.size): ByteArray = ByteArray(count / 2) {
+        encodeSample(((pcm[2 * it].toInt() and 0xFF) or (pcm[2 * it + 1].toInt() shl 8)).toShort().toInt()).toByte()
+    }
 }
 
 internal fun le32(b: ByteArray, o: Int): Long =

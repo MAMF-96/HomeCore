@@ -33,8 +33,14 @@ const val AVI_MIME = "video/x-msvideo"
 suspend fun MediaSaver.saveVideoBytes(fileName: String, bytes: ByteArray): SavedMedia =
     saveVideo(fileName, AVI_MIME) { sink -> sink(bytes, 0, bytes.size) }
 
-/** "HomeCore_<camera>_20260105-163600.jpg"-style name, file-system safe. */
+/**
+ * "HomeCore_<camera>_20260105-163600.jpg"-style name, file-system safe: every part is sanitized (no `/`, `\`, `..`,
+ * control or other special characters), since the stamp / extension may come from a camera's file list.
+ */
 fun captureFileName(camera: String, stamp: String, ext: String): String {
     val safe = camera.map { if (it.isLetterOrDigit() || it == '-' || it == '_') it else '_' }.joinToString("").trim('_').take(40).ifEmpty { "camera" }
-    return "HomeCore_${safe}_$stamp.$ext"
+    val safeStamp = stamp.map { if (it.isLetterOrDigit() || it == '-' || it == '_' || it == '.') it else '_' }.joinToString("")
+        .replace(Regex("\\.{2,}"), "_").trim('.').take(80).ifEmpty { "file" }
+    val safeExt = ext.filter { it.isLetterOrDigit() && it.code < 128 }.take(8).ifEmpty { "bin" }
+    return "HomeCore_${safe}_$safeStamp.$safeExt"
 }

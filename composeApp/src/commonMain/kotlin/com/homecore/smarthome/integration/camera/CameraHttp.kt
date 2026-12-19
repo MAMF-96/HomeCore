@@ -20,6 +20,8 @@ import io.ktor.utils.io.readAvailable
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.channelFlow
+import kotlin.concurrent.atomics.AtomicReference
+import kotlin.concurrent.atomics.ExperimentalAtomicApi
 
 class CameraHttpException(message: String) : Exception(message)
 
@@ -31,19 +33,25 @@ private fun statusError(code: HttpStatusCode): Nothing = throw CameraHttpExcepti
     if (code == HttpStatusCode.Unauthorized) "Wrong camera username or password (HTTP 401)" else "Camera answered HTTP ${code.value}",
 )
 
-// Copy-on-write: callers on many threads only ever read a complete immutable list.
-private var noRedirectClients: List<Pair<HttpClient, HttpClient>> = emptyList()
+// Copy-on-write list swapped with compare-and-set: safe from any thread, readers always see a complete list.
+@OptIn(ExperimentalAtomicApi::class)
+private val noRedirectClients = AtomicReference<List<Pair<HttpClient, HttpClient>>>(emptyList())
 
 /**
  * [this] without redirect following (Ktor only has a client-wide switch). Derived clients share the
  * engine and are cached per source client, so this is cheap after the first call.
  */
+@OptIn(ExperimentalAtomicApi::class)
 internal fun HttpClient.withoutRedirects(): HttpClient {
     val source = this
-    noRedirectClients.firstOrNull { it.first === source }?.let { return it.second }
+    noRedirectClients.load().firstOrNull { it.first === source }?.let { return it.second }
     val derived = source.config { followRedirects = false }
-    noRedirectClients = (noRedirectClients + (source to derived)).takeLast(8)
-    return derived
+    while (true) {
+        val cur = noRedirectClients.load()
+        // Another thread won the race: use its client (ours shares the engine and holds nothing of its own).
+        cur.firstOrNull { it.first === source }?.let { return it.second }
+        if (noRedirectClients.compareAndSet(cur, (cur + (source to derived)).takeLast(8))) return derived
+    }
 }
 
 private class DigestRetry(val challenge: DigestChallenge)

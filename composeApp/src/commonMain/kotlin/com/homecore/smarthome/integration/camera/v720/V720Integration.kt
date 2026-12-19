@@ -80,6 +80,23 @@ interface V720Stream {
     fun downloadSdFile(file: V720SdFile): Flow<V720SdTransfer>
     /** Camera-side continuous recording to SD on/off (`502/{code:209, sdCardReco}`), unverified in AP mode. */
     suspend fun setSdRecording(on: Boolean)
+
+    /** Every flat field the camera reported (base info + later `502` replies), so toggles can show the current state. */
+    val info: StateFlow<V720CameraState>
+    /** Last accelerometer sample (`cmd 10`), null until the camera sends one. */
+    val accel: StateFlow<V720Accel?>
+    /** What the next `start live` asks for (`502/{code:1|2|3}`). */
+    val liveMode: StateFlow<V720LiveMode>
+    suspend fun setLiveMode(mode: V720LiveMode)
+    /** Sends a settings command through the `502` wrapper; the changed fields are applied at once and confirmed by a base-info refresh. */
+    suspend fun command(c: V720Command)
+    /** `502/{code:211}` → decoded `scanWifiBase64`; throws on timeout. */
+    suspend fun scanWifi(): List<V720WifiNetwork>
+    /**
+     * Talk-back: one `cmd 4` frame of [V720.TALK_FRAME_BYTES] A-law bytes (80 ms). The caller paces them in real time
+     * (the mic read does); no start/stop message exists in AP mode.
+     */
+    suspend fun sendTalkFrame(alaw: ByteArray)
 }
 
 data class V720SdState(val present: Boolean? = null, val recording: Boolean? = null, val busy: Boolean = false)
@@ -162,6 +179,14 @@ class V720Integration(
     override val sdState: StateFlow<V720SdState> = _sd.asStateFlow()
     private val sdMutex = Mutex()
 
+    private val _info = MutableStateFlow(V720CameraState())
+    override val info: StateFlow<V720CameraState> = _info.asStateFlow()
+    private val _accel = MutableStateFlow<V720Accel?>(null)
+    override val accel: StateFlow<V720Accel?> = _accel.asStateFlow()
+    private val _liveMode = MutableStateFlow(V720LiveMode.AUDIO_VIDEO)
+    override val liveMode: StateFlow<V720LiveMode> = _liveMode.asStateFlow()
+    @kotlin.concurrent.Volatile private var pendingScan: CompletableDeferred<List<V720WifiNetwork>>? = null
+
     private val cameraDeviceId = config.deviceId("camera")
     private var job: Job? = null
     @kotlin.concurrent.Volatile private var session: Session? = null
@@ -225,6 +250,43 @@ class V720Integration(
     override suspend fun ping(): Result<Long> = runCatchingCancellable {
         session ?: error("Camera offline")
         lastRttMs ?: 0L
+    }
+
+    // ------------------------------------------------------------------ settings / talk-back
+
+    override suspend fun setLiveMode(mode: V720LiveMode) {
+        _liveMode.value = mode
+        val s = session ?: return
+        if (s.liveOn) { s.write(V720Messages.startLive(s.target, mode)); log(LogDirection.OUT, "${config.name}: live mode $mode") }
+    }
+
+    override suspend fun command(c: V720Command) {
+        val s = session ?: error("Camera offline")
+        s.write(V720Messages.command(s.target, c))
+        log(LogDirection.OUT, "${config.name}: ${c.code} ${c.fields.keys.filter { it != "p" && it != "setApPwd" }.joinToString()}")
+        if (c.ends || c.code == V720.CODE_WIFI_SCAN) return
+        if (c.stateFields.isNotEmpty()) {
+            _info.update { it.with(c.stateFields) }
+            // The camera's own answer (base info) is the truth: ask for it so a rejected setting flips back.
+            s.write(V720Messages.baseInfo(s.target, currentTimeMillis() / 1000))
+        }
+    }
+
+    override suspend fun scanWifi(): List<V720WifiNetwork> {
+        val s = session ?: error("Camera offline")
+        val reply = CompletableDeferred<List<V720WifiNetwork>>()
+        pendingScan = reply
+        try {
+            s.write(V720Messages.command(s.target, V720Commands.wifiScan()))
+            return withTimeoutOrNull(WIFI_SCAN_TIMEOUT_MS) { reply.await() } ?: error("The camera did not answer the Wi-Fi scan")
+        } finally {
+            if (pendingScan === reply) pendingScan = null
+        }
+    }
+
+    override suspend fun sendTalkFrame(alaw: ByteArray) {
+        val s = session ?: error("Camera offline")
+        s.write(V720Messages.talkFrame(alaw))
     }
 
     // ------------------------------------------------------------------ SD card
@@ -346,14 +408,15 @@ class V720Integration(
 
         @kotlin.concurrent.Volatile var liveOn = false
         @kotlin.concurrent.Volatile var lastFrameAt = 0L
+        @kotlin.concurrent.Volatile var lastAudioAt = 0L
 
         /** SD replies (JSON 400–413, cmd 8 XML, cmd 7 file data) while [sdOpen]; the reader routes them here. */
         val sd = Channel<V720Packet>(Channel.UNLIMITED)
         @kotlin.concurrent.Volatile var sdOpen = false
 
         suspend fun startLive() {
-            liveOn = true; lastFrameAt = currentTimeMillis()
-            write(V720Messages.startLive(target))
+            liveOn = true; lastFrameAt = currentTimeMillis(); lastAudioAt = lastFrameAt
+            write(V720Messages.startLive(target, _liveMode.value))
             log(LogDirection.OUT, "${config.name}: start live")
         }
 
@@ -403,6 +466,14 @@ class V720Integration(
                         answered.complete(Unit)
                     }
                     val content = j["content"] as? JsonObject ?: return
+                    if (j.int("code") == V720.CODE_AP_COMMAND) {
+                        if (content.int("code") == V720.CODE_WIFI_SCAN) pendingScan?.complete(V720Wifi.parseScan(content))
+                        _info.update { it.with(V720CameraState.fieldsOf(content)) }
+                        // Battery replies (223) carry the level like base info does.
+                        if (content.int("code") != V720.CODE_BASE_INFO) content.int("devPower")?.let { b ->
+                            device = device.copy(batteryPercent = b); _devices.value = listOf(device)
+                        }
+                    }
                     if (j.int("code") == V720.CODE_AP_COMMAND && content.int("code") == V720.CODE_SDCARD_STATUS) {
                         content.int("sdDevStatus")?.let { st -> _sd.update { it.copy(present = st > 0) } }
                     }
@@ -430,7 +501,8 @@ class V720Integration(
                         for (p in dec.feed(buf, n)) when (p.cmd) {
                             // Frames still in flight after `stop live` are dropped, so the replay cache stays empty while stopped.
                             V720.CMD_JPEG -> assembler.accept(p)?.let { if (s.liveOn) { s.lastFrameAt = currentTimeMillis(); _frames.tryEmit(it) } }
-                            V720.CMD_G711 -> v720AudioPayload(p)?.takeIf { it.isNotEmpty() }?.let { _audio.tryEmit(ALaw.decode(it)) }
+                            V720.CMD_G711 -> v720AudioPayload(p)?.takeIf { it.isNotEmpty() }?.let { s.lastAudioAt = currentTimeMillis(); _audio.tryEmit(ALaw.decode(it)) }
+                            V720.CMD_GSENSOR -> V720Accel.parse(p.payload)?.let { _accel.value = it }
                             V720.CMD_HEARTBEAT -> {
                                 val sentAt = clock.heartbeatSentAt
                                 if (sentAt > 0) { lastRttMs = currentTimeMillis() - sentAt; clock.heartbeatSentAt = 0 }
@@ -472,7 +544,9 @@ class V720Integration(
                                     if (!s.liveOn) s.startLive()
                                     while (true) {
                                         delay(liveRetryMs)
-                                        if (currentTimeMillis() - s.lastFrameAt > liveRetryMs) s.startLive()
+                                        // Audio-only live has no frames: its liveness is the audio packets.
+                                        val last = if (_liveMode.value.video) s.lastFrameAt else s.lastAudioAt
+                                        if (currentTimeMillis() - last > liveRetryMs) s.startLive()
                                     }
                                 }
                                 LiveDemand.OFF -> { delay(stopGraceMs); s.stopLive() }
@@ -499,6 +573,8 @@ class V720Integration(
 }
 
 private enum class LiveDemand { ON, OFF, SD }
+
+private const val WIFI_SCAN_TIMEOUT_MS = 10_000L
 
 /** Upper bound for one downloaded SD recording (a one-minute file is ≈ 12 MB). */
 private const val MAX_SD_FILE = 256L * 1024 * 1024

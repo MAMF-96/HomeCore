@@ -1,5 +1,9 @@
 package com.homecore.smarthome.integration.camera.pv
 
+import io.ktor.http.URLBuilder
+import io.ktor.http.URLProtocol
+import io.ktor.http.appendPathSegments
+
 /**
  * LawMate "PV" Wi-Fi cameras (PV Cam Viewer, Novatek CarDV firmware): plain HTTP GET `/?custom=1&cmd=N[&par=|&str=]`
  * answering small XML documents, a TCP notification socket on :3333 and RTSP live view. See docs/protocols/pv-cam-novatek.md.
@@ -69,14 +73,21 @@ object Nvt {
         if (str != null) append("&str=").append(encodeStr(str))
     }
 
-    private fun encodeStr(s: String): String = buildString {
+    private fun encodeStr(s: String): String = percentEncode(s, keep = "-_.~:\\/")
+
+    /** Percent-encodes [s] (UTF-8), leaving ASCII letters/digits and the characters in [keep] as they are. */
+    internal fun percentEncode(s: String, keep: String = "-_.~"): String = buildString {
         for (c in s) when {
             c.isLetterOrDigit() && c.code < 128 -> append(c)
-            c in "-_.~:\\/" -> append(c)
+            c in keep -> append(c)
             else -> c.toString().encodeToByteArray().forEach { b -> append('%').append(HEX[(b.toInt() shr 4) and 0xF]).append(HEX[b.toInt() and 0xF]) }
         }
     }
     private const val HEX = "0123456789ABCDEF"
+
+    /** Same as [query] with a secret `str=` (the Wi-Fi passphrase) masked, for logs. */
+    fun redactedQuery(cmd: Int, par: Int? = null, str: String? = null): String =
+        if (str != null && cmd == CMD_WIFI_PASSWORD) query(cmd, par) + "&str=***" else query(cmd, par, str)
 
     /** `YYYY-MM-DD` / `HH:MM:SS` for `cmd=3005` / `cmd=3006` (zero-padded: the Novatek default and accepted by the vendor's units). */
     fun dateStr(year: Int, month: Int, day: Int) = "$year-${pad(month)}-${pad(day)}"
@@ -110,7 +121,7 @@ object Nvt {
     fun parseFileList(xml: String): List<PvFile> =
         Regex("<File>(.*?)</File>", RegexOption.DOT_MATCHES_ALL).findAll(xml).mapNotNull { m ->
             val f = m.groupValues[1]
-            val path = tag(f, "FPATH")?.let(::unescape) ?: return@mapNotNull null
+            val path = tag(f, "FPATH")?.let(::unescape)?.takeIf(::isSafePath) ?: return@mapNotNull null
             PvFile(
                 name = tag(f, "NAME")?.let(::unescape) ?: path.substringAfterLast('\\').substringAfterLast('/'),
                 path = path,
@@ -122,12 +133,34 @@ object Nvt {
 
     private fun unescape(s: String) = s.replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&apos;", "'").replace("&amp;", "&")
 
-    /** `A:\CARDV\MOVIE\x.MOV` → `/CARDV/MOVIE/x.MOV` (served by the camera's HTTP server). */
-    fun httpPath(fpath: String): String {
-        val p = fpath.trim().replace('\\', '/')
-        val noDrive = if (p.length >= 2 && p[1] == ':') p.substring(2) else p
-        return "/" + noDrive.trimStart('/')
+    private val SAFE_PATH = Regex("""^(?:[A-Za-z]:)?[\\/]?(?:[A-Za-z0-9._ -]+[\\/])*[A-Za-z0-9._ -]+$""")
+
+    /**
+     * True for a plain card path as the firmware reports it: optional drive letter, then `\`- or `/`-separated
+     * segments of `[A-Za-z0-9._ -]` (so no `?`, `#`, `&`, `%`), none of them `.` / `..`. Anything else is dropped.
+     */
+    fun isSafePath(fpath: String): Boolean = fpath.length <= 512 && SAFE_PATH.matches(fpath) && rawSegments(fpath).none { seg -> seg.trim().all { it == '.' } }
+
+    private fun rawSegments(fpath: String): List<String> {
+        val noDrive = if (fpath.length >= 2 && fpath[1] == ':') fpath.substring(2) else fpath
+        return noDrive.split('\\', '/').filter { it.isNotEmpty() }
     }
+
+    /** `A:\CARDV\MOVIE\x.MOV` → `[CARDV, MOVIE, x.MOV]`; throws [NvtException] for a path failing [isSafePath]. */
+    fun pathSegments(fpath: String): List<String> {
+        if (!isSafePath(fpath)) throw NvtException("Unsafe camera file path")
+        return rawSegments(fpath)
+    }
+
+    /** `A:\CARDV\MOVIE\x.MOV` → `/CARDV/MOVIE/x.MOV` (served by the camera's HTTP server; not URL-encoded). */
+    fun httpPath(fpath: String): String = "/" + pathSegments(fpath).joinToString("/")
+
+    /** `http://host[:port]/<encoded segments of fpath>[?query]`; throws [NvtException] for an unsafe path. */
+    fun fileUrl(host: String, port: Int, fpath: String, query: List<Pair<String, String>> = emptyList()): String =
+        URLBuilder(protocol = URLProtocol.HTTP, host = host, port = port).apply {
+            appendPathSegments(pathSegments(fpath))
+            query.forEach { (k, v) -> parameters.append(k, v) }
+        }.buildString()
 
     /** `cmd=3019` value → rough percentage for the device card (0 full … 3 empty; 4 = charging, unknown level). */
     fun batteryPercent(level: Int?): Int? = when (level) { 0 -> 100; 1 -> 60; 2 -> 25; 3 -> 5; else -> null }

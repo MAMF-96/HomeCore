@@ -95,12 +95,16 @@ fun pvBatteryLabel(level: Int?, arabic: Boolean): String = when (level) {
     else -> "#$level"
 }
 
-/** Saves a downloaded SD file into the app's photos / movies, then deletes the temp file. */
+/**
+ * Saves a downloaded SD file into the app's photos / movies, then deletes the temp file. The camera-supplied name is
+ * sanitized by [captureFileName]; photos are loaded into memory only up to [PvTransfer.Done.MAX_IN_MEMORY].
+ */
 suspend fun savePvDownload(done: PvTransfer.Done, cameraName: String) = try {
     val f = done.file
-    val base = f.name.substringBeforeLast('.')
-    val ext = f.name.substringAfterLast('.', "bin").lowercase()
-    if (f.isPhoto) MediaSaver.savePhoto(captureFileName(cameraName, "SD_$base", ext), done.readBytes())
+    val leaf = f.name.substringAfterLast('/').substringAfterLast('\\')
+    val base = leaf.substringBeforeLast('.')
+    val ext = leaf.substringAfterLast('.', "bin").lowercase()
+    if (f.isPhoto) MediaSaver.savePhoto(captureFileName(cameraName, "SD_$base", ext), done.readBytes(PvTransfer.Done.MAX_IN_MEMORY))
     else MediaSaver.saveVideo(captureFileName(cameraName, "SD_$base", ext), f.mime) { sink -> done.temp.readAll { b, n -> sink(b, 0, n) } }
 } finally {
     done.temp.delete()
@@ -120,7 +124,9 @@ fun PvSdCardDialog(cam: PvCamera, cameraName: String, arabic: Boolean, onDismiss
     var progress by remember { mutableStateOf<PvTransfer.Progress?>(null) }
     var job by remember { mutableStateOf<Job?>(null) }
     var confirmDelete by remember { mutableStateOf<PvFile?>(null) }
+    // Thumbnails are optional (cmd=4001 is unverified): give up on all of them only after 3 failures in a row.
     var thumbsWork by remember { mutableStateOf(true) }
+    var thumbFailures by remember { mutableIntStateOf(0) }
     val thumbGate = remember { Semaphore(2) }
 
     LaunchedEffect(reload) {
@@ -190,7 +196,12 @@ fun PvSdCardDialog(cam: PvCamera, cameraName: String, arabic: Boolean, onDismiss
                                         if (!thumbsWork || thumb != null) return@LaunchedEffect
                                         val bytes = thumbGate.withPermit { cam.thumbnail(f) }
                                         val img = bytes?.let { decodeJpeg(it) }
-                                        if (img == null) thumbsWork = false else thumb = img
+                                        if (img == null) {
+                                            thumbFailures++
+                                            if (thumbFailures >= 3) thumbsWork = false
+                                        } else {
+                                            thumbFailures = 0; thumb = img
+                                        }
                                     }
                                     Box(Modifier.size(56.dp).clip(RoundedCornerShape(10.dp)).background(Color.Black), contentAlignment = Alignment.Center) {
                                         val t = thumb

@@ -9,7 +9,11 @@ import com.homecore.smarthome.ui.camera.CameraRecorder
 import com.homecore.smarthome.ui.camera.CaptureNotice
 import com.homecore.smarthome.ui.camera.CaptureNoticeBar
 import com.homecore.smarthome.ui.camera.RecordingBadge
-import com.homecore.smarthome.ui.camera.V720SdCardDialog
+import com.homecore.smarthome.ui.camera.HoldToTalkButton
+import com.homecore.smarthome.ui.camera.issueText
+import com.homecore.smarthome.ui.camera.V720Controls
+import com.homecore.smarthome.ui.camera.micCaptureSupported
+import com.homecore.smarthome.ui.camera.rememberTalkController
 import com.homecore.smarthome.ui.camera.captureScope
 import com.homecore.smarthome.ui.camera.rememberCameraFeed
 import com.homecore.smarthome.ui.camera.rememberElapsed
@@ -485,7 +489,11 @@ private fun CameraControls(d: SmartDevice, vm: SmartHomeViewModel, arabic: Boole
     val canListen = (native && nativeVideoSupported && d.hasAudio != false) || (v720 && pcmPlaybackSupported)
     // One picture source for the inline view AND the fullscreen dialog (V720 / MJPEG / snapshots): opening fullscreen
     // reuses it instead of tearing the stream down and re-subscribing — that hand-over is what left fullscreen spinning.
-    val feed = rememberCameraFeed(d, muted)
+    // Half-duplex talk-back: the camera's own audio is muted while the mic button is held.
+    val talk = rememberTalkController(d.id)
+    val feed = rememberCameraFeed(d, muted || talk.talking)
+    val talkIssue = talk.issue
+    LaunchedEffect(talkIssue) { if (talkIssue != null) talk.issueText(arabic)?.let { notice = CaptureNotice(it, isError = true) } }
     val recorder = remember(d.id) { CameraRecorder() }
     val name = d.displayName(arabic)
     val recordingText = if (arabic) "الفيديو" else "Video"
@@ -530,6 +538,7 @@ private fun CameraControls(d: SmartDevice, vm: SmartHomeViewModel, arabic: Boole
                 Picture(Modifier.fillMaxSize())
                 RecordingBadge(recorder, arabic, Modifier.align(Alignment.TopStart).padding(16.dp))
                 Row(Modifier.align(Alignment.TopEnd).padding(12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (v720) HoldToTalkButton(talk, arabic, enabled = d.isOnline && micCaptureSupported, compact = true)
                     if (canListen) FilledTonalIconButton(onClick = { muted = !muted }) {
                         Icon(if (muted) Icons.AutoMirrored.Rounded.VolumeOff else Icons.AutoMirrored.Rounded.VolumeUp, if (muted) (if (arabic) "استماع" else "Listen") else (if (arabic) "كتم" else "Mute"))
                     }
@@ -584,7 +593,7 @@ private fun CameraControls(d: SmartDevice, vm: SmartHomeViewModel, arabic: Boole
         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
     )
     val pv = pvCam
-    if (v720) V720Controls(d, vm, arabic, onNotice = { notice = it })
+    if (v720) V720Controls(d, vm, arabic, talk, onNotice = { notice = it })
     else if (pv != null) PvControls(d, pv, vm, arabic, onNotice = { notice = it })
     else Section(if (arabic) "البث" else "Stream", d.streamKind?.name) {
         listOfNotNull(
@@ -595,84 +604,6 @@ private fun CameraControls(d: SmartDevice, vm: SmartHomeViewModel, arabic: Boole
         ).forEach { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
     }
 }
-
-/** Naxclow V720 extras: IR night LED, image flip, reboot, and what the camera told us about itself. */
-@Composable
-private fun V720Controls(d: SmartDevice, vm: SmartHomeViewModel, arabic: Boolean, onNotice: (CaptureNotice) -> Unit) {
-    var confirmReboot by remember(d.id) { mutableStateOf(false) }
-    var sdOpen by remember(d.id) { mutableStateOf(false) }
-    val stream by remember(d.id) { V720Streams.observe(d.id) }.collectAsState(V720Streams.get(d.id))
-    val sdFallback = remember { kotlinx.coroutines.flow.MutableStateFlow(V720SdState()) }
-    val sd by (stream?.sdState ?: sdFallback).collectAsState()
-    val scope = rememberCoroutineScope()
-    stream?.let { st -> if (sdOpen) V720SdCardDialog(st, d.displayName(arabic), arabic, onDismiss = { sdOpen = false }, onNotice = onNotice) }
-    Section(if (arabic) "كاميرا V720" else "V720 camera", if (arabic) "تجريبي" else "Experimental") {
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-            androidx.compose.material3.FilterChip(
-                selected = d.irLedOn == true, enabled = d.isOnline,
-                onClick = { vm.send(DeviceCommand(d.id, cameraAction = if (d.irLedOn == true) CameraAction.IR_OFF else CameraAction.IR_ON)) },
-                label = { Text(if (arabic) "رؤية ليلية (IR)" else "Night IR") },
-            )
-            androidx.compose.material3.FilterChip(
-                selected = d.imageFlipped == true, enabled = d.isOnline,
-                onClick = { vm.send(DeviceCommand(d.id, cameraAction = if (d.imageFlipped == true) CameraAction.FLIP_OFF else CameraAction.FLIP_ON)) },
-                label = { Text(if (arabic) "قلب الصورة" else "Flip image") },
-            )
-            androidx.compose.material3.TextButton(enabled = d.isOnline, onClick = { confirmReboot = true }) {
-                Text(if (arabic) "إعادة تشغيل" else "Reboot")
-            }
-        }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-            FilledTonalButton(enabled = d.isOnline && stream != null && !sd.busy, onClick = { sdOpen = true }) {
-                Icon(Icons.Rounded.SdCard, null, Modifier.size(18.dp))
-                Spacer(Modifier.width(6.dp))
-                Text(if (arabic) "بطاقة SD" else "SD card")
-            }
-            androidx.compose.material3.FilterChip(
-                selected = sd.recording == true, enabled = d.isOnline && stream != null && sd.present != false,
-                onClick = {
-                    val st = stream ?: return@FilterChip
-                    scope.launch {
-                        runCatching { st.setSdRecording(sd.recording != true) }
-                            .onFailure { onNotice(CaptureNotice(it.message ?: "Error", isError = true)) }
-                    }
-                },
-                label = { Text(if (arabic) "التسجيل على بطاقة الكاميرا" else "Record on camera SD") },
-            )
-        }
-        listOfNotNull(
-            d.streamUrl?.substringAfterLast('/')?.takeIf { it.isNotBlank() && it != "deadbeef" }?.let { (if (arabic) "معرّف الكاميرا: " else "Camera ID: ") + it },
-            d.model?.let { (if (arabic) "الطراز: " else "Model: ") + it },
-            (if (arabic) "البرنامج الثابت: " else "Firmware: ") + (d.firmwareVersion ?: if (arabic) "غير معروف" else "unknown"),
-            d.batteryPercent?.let { (if (arabic) "البطارية: " else "Battery: ") + "$it%" },
-            (if (arabic) "بطاقة SD: " else "SD card: ") + when (sd.present) {
-                true -> if (arabic) "موجودة" else "inserted"
-                false -> if (arabic) "غير موجودة" else "not detected"
-                null -> if (arabic) "غير معروف" else "unknown"
-            } + if (sd.busy) (if (arabic) " · قيد الاستخدام (البث متوقف)" else " · in use (live view paused)") else "",
-            if (arabic) "«التسجيل على بطاقة الكاميرا» يرسل الأمر 209 (sdCardReco) — موثّق لوضع السحابة ولم يُختبر في وضع AP." else "\"Record on camera SD\" sends command 209 (sdCardReco) — documented for cloud mode, untested in AP mode.",
-            if (pcmPlaybackSupported) (if (arabic) "الصوت: ميكروفون الكاميرا (G.711، 8 كيلوهرتز)" else "Audio: camera microphone (G.711, 8 kHz)")
-            else (if (arabic) "الاستماع غير مدعوم على هذه المنصة بعد" else "Listening isn't supported on this platform yet"),
-            if (arabic) "التحدث عبر الكاميرا: غير مدعوم بعد" else "Talk-back: not supported yet",
-        ).forEach { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
-    }
-    if (confirmReboot) {
-        androidx.compose.material3.AlertDialog(
-            onDismissRequest = { confirmReboot = false },
-            title = { Text(if (arabic) "إعادة تشغيل الكاميرا؟" else "Reboot camera?") },
-            confirmButton = {
-                androidx.compose.material3.TextButton(onClick = {
-                    confirmReboot = false
-                    vm.send(DeviceCommand(d.id, cameraAction = CameraAction.REBOOT))
-                }) { Text(if (arabic) "إعادة تشغيل" else "Reboot") }
-            },
-            dismissButton = {
-                androidx.compose.material3.TextButton(onClick = { confirmReboot = false }) { Text(if (arabic) "إلغاء" else "Cancel") }
-            },
-        )
-    }
-}
-
 
 /** Runs a PV camera command, reporting failures (and optional success text) in the panel's notice bar. */
 private fun pvRun(scope: kotlinx.coroutines.CoroutineScope, onNotice: (CaptureNotice) -> Unit, ok: String? = null, block: suspend () -> Unit) {

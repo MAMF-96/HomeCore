@@ -11,6 +11,15 @@ import com.homecore.smarthome.model.AutomationAction
 import com.homecore.smarthome.model.CameraProtocol
 import com.homecore.smarthome.model.CameraAction
 import com.homecore.smarthome.integration.camera.v720.V720Streams
+import com.homecore.smarthome.integration.camera.v720.V720Messages
+import com.homecore.smarthome.integration.camera.v720.V720StreamDecoder
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.int
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
 import com.homecore.smarthome.integration.camera.v720.V720SdTransfer
 import com.homecore.smarthome.media.saveVideoBytes
 import kotlinx.coroutines.flow.drop
@@ -211,6 +220,64 @@ class LocalHubLiveTest {
             val savedRec = com.homecore.smarthome.media.MediaSaver.saveVideoBytes("rec.avi", recBytes)
             assertTrue(rec.videoFrames >= 5 && rec.fps in 3.0..30.0, "recorded ${rec.videoFrames} frames @ ${rec.fps}")
             println("✓ V720 recording ${rec.videoFrames} frames @ ${(rec.fps * 10).toInt() / 10.0} fps, ${recBytes.size} B → ${savedRec.location}")
+            // V720 talk-back + AP-mode features against the simulator: fake mic -> chunker -> A-law -> cmd 4 frames, settings, PTZ, Wi-Fi scan.
+            coroutineScope {
+                val viewer = launch { v720.frames.collect { } } // keeps the camera streaming (G-sensor samples ride on live)
+                assertEquals(com.homecore.smarthome.integration.camera.v720.V720Accel(120, -240, 16384), withTimeout(5_000) { v720.accel.first { it != null } }, "G-sensor cmd 10")
+                val micReads = intArrayOf(0)
+                val fakeMic = object : com.homecore.smarthome.ui.camera.MicCapture {
+                    override fun read(buf: ByteArray, off: Int, len: Int): Int {
+                        val n = minOf(len, 300) // odd-sized reads: the chunker must still emit exact 1280-byte chunks
+                        for (i in 0 until n) buf[off + i] = if ((micReads[0] + i) % 2 == 0) (micReads[0] + i).toByte() else 0x10
+                        micReads[0] += n; return n
+                    }
+                    override fun close() = Unit
+                }
+                val before = simV720Stats()["talk"]!!.jsonObject["frames"]!!.jsonPrimitive.int
+                var sent = 0
+                com.homecore.smarthome.ui.camera.micChunks { fakeMic }.take(6).collect { pcm ->
+                    assertEquals(1280, pcm.size)
+                    v720.sendTalkFrame(com.homecore.smarthome.integration.camera.v720.ALaw.encodePcm16le(pcm)); sent++
+                }
+                var talk = simV720Stats()["talk"]!!.jsonObject
+                withTimeout(3_000) { while (talk["frames"]!!.jsonPrimitive.int < before + 6) { kotlinx.coroutines.delay(50); talk = simV720Stats()["talk"]!!.jsonObject } }
+                assertEquals(0, talk["bad"]!!.jsonPrimitive.int, "sim saw a talk frame with a wrong header: ${talk["last"]}")
+                assertEquals(talk["frames"]!!.jsonPrimitive.int * 640, talk["bytes"]!!.jsonPrimitive.int, "640 A-law bytes per frame")
+                println("✓ V720 talk-back: $sent frames reached the sim (640 B, cmd 4, forwardId \"00000000\"): ${talk["last"]!!.jsonPrimitive.content}")
+
+                // Motion detection: sent as 502/205, reflected in base info (camera's own answer), and back off again.
+                v720.command(com.homecore.smarthome.integration.camera.v720.V720Commands.motionDetection(true))
+                withTimeout(5_000) { v720.info.first { it.flag("moveAlert") == true } }
+                kotlinx.coroutines.delay(600) // the base-info refresh the command triggers must agree, not flip it back
+                assertEquals(true, v720.info.value.flag("moveAlert"), "camera confirmed moveAlert=1")
+                v720.command(com.homecore.smarthome.integration.camera.v720.V720Commands.motionSensitivity(3))
+                withTimeout(5_000) { v720.info.first { it.int("moveGrade") == 3 } }
+                v720.command(com.homecore.smarthome.integration.camera.v720.V720Commands.motionDetection(false))
+                withTimeout(5_000) { v720.info.first { it.flag("moveAlert") == false } }
+                assertTrue(v720.info.value.hasPtz, "motorStatus from base info")
+                // PTZ press/release reaches the sim.
+                v720.command(com.homecore.smarthome.integration.camera.v720.V720Commands.ptz(com.homecore.smarthome.integration.camera.v720.V720Commands.PTZ_UP))
+                v720.command(com.homecore.smarthome.integration.camera.v720.V720Commands.ptz(com.homecore.smarthome.integration.camera.v720.V720Commands.PTZ_STOP))
+                val seen = withTimeout(5_000) {
+                    var l = simV720Stats()["seen"]!!.jsonArray.map { it.jsonObject }
+                    while (l.count { it["code"]?.jsonPrimitive?.int == 212 } < 2) { kotlinx.coroutines.delay(50); l = simV720Stats()["seen"]!!.jsonArray.map { it.jsonObject } }
+                    l
+                }
+                assertEquals(listOf(3, 0), seen.filter { it["code"]?.jsonPrimitive?.int == 212 }.takeLast(2).map { it["motorState"]!!.jsonPrimitive.int }, "PTZ up then stop")
+                assertTrue(seen.any { it["code"]?.jsonPrimitive?.int == 205 && it["moveAlert"]?.jsonPrimitive?.int == 1 }, "sim got moveAlert=1")
+                // Wi-Fi scan decodes scanWifiBase64.
+                assertEquals(
+                    listOf(com.homecore.smarthome.integration.camera.v720.V720WifiNetwork("HomeNet", -40), com.homecore.smarthome.integration.camera.v720.V720WifiNetwork("Cafe Free", -70), com.homecore.smarthome.integration.camera.v720.V720WifiNetwork("Guest 5G", -85)),
+                    v720.scanWifi(),
+                )
+                // Video-only live keeps frames flowing; back to audio+video.
+                v720.setLiveMode(com.homecore.smarthome.integration.camera.v720.V720LiveMode.VIDEO_ONLY)
+                assertTrue(isJpeg(withTimeout(5_000) { v720.frames.drop(1).first() }), "video-only live")
+                v720.setLiveMode(com.homecore.smarthome.integration.camera.v720.V720LiveMode.AUDIO_VIDEO)
+                assertEquals(800, withTimeout(5_000) { v720.audio.first().size }, "audio resumes")
+                viewer.cancel()
+                println("✓ V720 features: motion toggle reflected in base info, PTZ 3→0, Wi-Fi scan 3 networks, live modes")
+            }
             mediaDir.deleteRecursively()
             assertTrue(hub.integrations.value.all { it.health == IntegrationHealth.Online }, hub.integrations.value.joinToString { "${it.config.name}=${it.health}" })
             assertEquals(DeviceType.LIGHT, all.named("Kitchen Bulb").type)
@@ -503,4 +570,18 @@ class LocalHubLiveTest {
             }
         }
     }
+}
+
+/** Asks the simulator what its V720 camera received (sim-only code 9000, answered with a 9001 JSON: talk-back counters + the 502 contents seen). */
+private fun simV720Stats(): JsonObject = java.net.Socket("127.0.0.1", 6123).use { sk ->
+    sk.soTimeout = 3_000
+    sk.getOutputStream().apply { write(V720Messages.json(buildJsonObject { put("code", 9000) }).encode()); flush() }
+    val dec = V720StreamDecoder(); val buf = ByteArray(16 * 1024); val input = sk.getInputStream()
+    var found: JsonObject? = null
+    while (found == null) {
+        val n = input.read(buf)
+        check(n >= 0) { "sim closed the connection" }
+        found = dec.feed(buf, n).firstNotNullOfOrNull { p -> p.json()?.takeIf { it["code"]?.jsonPrimitive?.int == 9001 } }
+    }
+    found
 }

@@ -264,7 +264,14 @@ threading.Thread(target=ws_discovery, daemon=True).start()
 # 100 heartbeat echoed. Live = cmd 1 JPEG in 1004-byte chunks (msgFlag 0), last chunk + 00 <u32 LE size>; cmd 4 = 800 B A-law.
 V720_HOST, V720_PORT = os.environ.get("V720_SIM_HOST", "127.0.0.1"), int(os.environ.get("V720_SIM_PORT", "6123"))
 V720_ID = "22000C013F96"
-V720_STATE = {"IrLed": 0, "mirrorFlip": 0, "sdCardReco": 1}
+V720_STATE = {"IrLed": 0, "mirrorFlip": 0, "sdCardReco": 1, "speedGrade": 1, "moveAlert": 0, "moveGrade": 2, "sdMoveMode": 1,
+              "instLed": 1, "ledEI": 0, "motorStatus": 1}
+# 502/{code:N, <field>} settings the camera stores and echoes back (docs/protocols/v720-features.md); reply = same code + field.
+V720_SETTINGS = {201: "speedGrade", 203: "sdMoveMode", 205: "moveAlert", 206: "moveGrade", 210: "instLed", 220: "ledEI", 213: "pirAlert",
+                 214: "lightGrade", 215: "pirGrade", 243: "irLighting", 256: "camInvertedDev", 244: "humanOsd", 248: "tracker", 222: "camId",
+                 251: "setSpkVol"}
+V720_TALK = {"frames": 0, "bytes": 0, "bad": 0, "last": ""}   # talk-back (cmd 4 from the app): header check + byte count
+V720_SEEN = []                                                # every 502 content the app sent (last 200), for tests via code 9000
 
 def v720_pkt(cmd, payload=b"", flag=0, fwd=b"\0" * 8, pkg_id=0, deal=0):
     return struct.pack("<LHBB8sL", len(payload), cmd, flag, deal, fwd, pkg_id) + payload
@@ -321,7 +328,7 @@ def v720_client(sk, addr):
     import socket as _s
     sk.setsockopt(_s.IPPROTO_TCP, _s.TCP_NODELAY, 1)
     lock = threading.Lock()
-    live = {"on": False}
+    live = {"on": False, "video": True, "audio": True}
     alive = {"on": True}
     def send(b):
         with lock: sk.sendall(b)
@@ -330,11 +337,14 @@ def v720_client(sk, addr):
         while alive["on"]:
             if live["on"]:
                 try:
-                    frame = jpeg(n); n += 1
-                    data = frame + b"\0" + struct.pack("<L", len(frame))
-                    for i in range(0, len(data), 1004):
-                        pid += 1; send(v720_pkt(1, data[i:i + 1004], pkg_id=pid))
-                    pid += 1; send(v720_pkt(4, V720_TONE, pkg_id=pid))
+                    if live["video"]:
+                        frame = jpeg(n); n += 1
+                        data = frame + b"\0" + struct.pack("<L", len(frame))
+                        for i in range(0, len(data), 1004):
+                            pid += 1; send(v720_pkt(1, data[i:i + 1004], pkg_id=pid))
+                    if live["audio"]:
+                        pid += 1; send(v720_pkt(4, V720_TONE, pkg_id=pid))
+                    if n % 5 == 0: send(v720_pkt(10, struct.pack("<hhh", 120, -240, 16384)))  # G-sensor sample
                 except OSError:
                     return
             time.sleep(0.1)
@@ -355,13 +365,21 @@ def v720_client(sk, addr):
                     send(v720_pkt(115))
                 elif cmd == 100:
                     send(v720_pkt(100, fwd=b"00000000"))
+                elif cmd == 4:
+                    # Talk-back from the app: exactly 640 A-law bytes, msgFlag 0, dealFlag 0, forwardId "00000000", pkgId 0.
+                    ok = ln == 640 and flag == 0 and deal == 0 and fwd == b"00000000" and pid == 0
+                    V720_TALK["frames"] += 1; V720_TALK["bytes"] += len(payload); V720_TALK["bad"] += 0 if ok else 1
+                    V720_TALK["last"] = "len=%d flag=%d deal=%d fwd=%r pkg=%d" % (ln, flag, deal, fwd, pid)
+                    if V720_TALK["frames"] % 25 == 1: print("V720 talk-back frames=%d bytes=%d bad=%d" % (V720_TALK["frames"], V720_TALK["bytes"], V720_TALK["bad"]), flush=True)
                 elif cmd == 0:
                     j = json.loads(payload.decode())
                     print("V720 <-", j, flush=True)
                     fwd8 = V720_ID[:8].encode()
                     def sd_reply(obj): send(v720_pkt(0, json.dumps(obj).encode(), fwd=fwd8))
                     code0 = j.get("code")
-                    if code0 == 501:
+                    if code0 == 9000:   # sim-only test hook (not a camera code): report what the sim received
+                        send(v720_json({"code": 9001, "talk": dict(V720_TALK), "seen": V720_SEEN[-50:]}))
+                    elif code0 == 501:
                         send(v720_json({"code": 501, "target": V720_ID, "status": 200}))
                     elif code0 == 400:
                         sd_reply({"code": 401, "status": 200, "dateNum": len(V720_SD), "devId": V720_ID, "forwardId": V720_ID, "dates": sorted(V720_SD)})
@@ -385,17 +403,31 @@ def v720_client(sk, addr):
                         sd_reply({"code": 409, "fileName": "", "devId": V720_ID, "forwardId": V720_ID})
                     elif code0 == 502:
                         ct = j.get("content", {}); code = ct.get("code")
+                        V720_SEEN.append(ct); del V720_SEEN[:-200]
                         if code == 4:
-                            send(v720_json({"code": 502, "target": V720_ID, "content": dict(code=4, devPower=88, speedGrade=1, wifiName="NAXCLOW",
+                            send(v720_json({"code": 502, "target": V720_ID, "content": dict(code=4, devPower=88, wifiName="NAXCLOW",
                                 sdDevStatus=1, version="202212011602", **V720_STATE)}))
                         elif code == 218:
                             send(v720_json({"code": 502, "target": V720_ID, "content": {"code": 218, "sdDevStatus": 1}}))
                         elif code == 209: V720_STATE["sdCardReco"] = int(ct.get("sdCardReco", 0))
-                        elif code == 3: live["on"] = True
+                        elif code in (1, 2, 3): live.update(on=True, audio=code != 2, video=code != 1)
                         elif code == 0: live["on"] = False
                         elif code == 202: V720_STATE["IrLed"] = int(ct.get("IrLed", 0))
                         elif code == 216: V720_STATE["mirrorFlip"] = int(ct.get("mirrorFlip", 0))
                         elif code == 299: break
+                        elif code in V720_SETTINGS:
+                            f = V720_SETTINGS[code]; V720_STATE[f] = int(ct.get(f, 0))
+                            send(v720_json({"code": 502, "target": V720_ID, "content": {"code": code, f: V720_STATE[f]}}))
+                        elif code == 212:    # PTZ: motorState 0 stop, 1 right, 2 left, 3 up, 4 down
+                            send(v720_json({"code": 502, "target": V720_ID, "content": {"code": 212, "motorState": int(ct.get("motorState", 0))}}))
+                        elif code == 211:    # Wi-Fi scan: one SSID[,rssi] per line, base64 (real format unverified)
+                            import base64
+                            lst = "HomeNet,-40\nCafe Free,-70\nGuest 5G,-85"
+                            send(v720_json({"code": 502, "target": V720_ID, "content": {"code": 211, "scanWifiBase64": base64.b64encode(lst.encode()).decode()}}))
+                        elif code == 223:
+                            send(v720_json({"code": 502, "target": V720_ID, "content": {"code": 223, "devPower": 87}}))
+                        elif code in (204, 207, 208, 221, 224, 245):
+                            send(v720_json({"code": 502, "target": V720_ID, "content": {"code": code, "status": 200}}))
     except (OSError, ValueError):
         pass
     finally:

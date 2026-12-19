@@ -24,7 +24,9 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -178,6 +180,8 @@ class PvIntegration(
     private val pauseLock = Mutex()
     private var pauses = 0
     @kotlin.concurrent.Volatile private var ownRecordCmdAt = 0L
+    /** Bumped whenever recording state comes from an event or our own command; a poll started before that is stale. */
+    @kotlin.concurrent.Volatile private var recordingVersion = 0L
 
     /** RTSP URL of the detected camera (Novatek default until detected). */
     val rtspUrl: String get() = backend?.rtspUrl ?: "rtsp://${config.host}/xxxx.mov"
@@ -223,9 +227,9 @@ class PvIntegration(
                 while (isActive) {
                     try {
                         runSession { failures = 0 }
-                    } catch (e: CancellationException) {
-                        throw e
                     } catch (e: Throwable) {
+                        // Only our own cancellation ends the loop; a stray CancellationException (e.g. a timeout) is a failed session.
+                        if (e is CancellationException) currentCoroutineContext().ensureActive()
                         failures++
                         _health.value = IntegrationHealth.Failed(e.message ?: e::class.simpleName ?: "error")
                         _state.update { it.copy(connected = false, eventsConnected = false) }
@@ -299,12 +303,28 @@ class PvIntegration(
         )
     }
 
+    /**
+     * Applies a poll result on top of the latest state: transient flags are kept, and recording fields are only taken
+     * from the poll when no event / own command changed them after the poll began ([pollVersion]).
+     */
+    private fun mergePoll(next: PvState, pollVersion: Long) = _state.update { cur ->
+        val stale = recordingVersion != pollVersion
+        next.copy(
+            busy = cur.busy, eventsConnected = cur.eventsConnected,
+            recording = if (stale) cur.recording else next.recording,
+            recordSeconds = if (stale) cur.recordSeconds else next.recordSeconds,
+            recordingSampledAt = if (stale) cur.recordingSampledAt else currentTimeMillis(),
+        )
+    }
+
     private suspend fun refreshStatus() {
         val be = b()
+        val version = recordingVersion
         val prev = _state.value
         val next = be.status(prev, full = false)
         val wasRecording = prev.recording
-        _state.update { next.copy(busy = it.busy, eventsConnected = it.eventsConnected, recordingSampledAt = currentTimeMillis()) }
+        if (recordingVersion != version) { mergePoll(next, version); publishDevice(); return }
+        mergePoll(next, version)
         // Families without pushed events: report recording changed on the device itself, from polling.
         if (!_state.value.capabilities.events && wasRecording != next.recording && currentTimeMillis() - ownRecordCmdAt > 5_000) {
             onEvent(NvtEvent(if (next.recording) 1 else 2), local = true)
@@ -315,16 +335,17 @@ class PvIntegration(
 
     private suspend fun refreshAll() {
         val be = b()
+        val version = recordingVersion
         val next = be.status(_state.value, full = true)
-        _state.update { next.copy(busy = it.busy, eventsConnected = it.eventsConnected, recordingSampledAt = currentTimeMillis()) }
+        mergePoll(next, version)
         publishDevice()
     }
 
     private suspend fun onEvent(e: NvtEvent, local: Boolean = false) {
         log(LogDirection.IN, "${config.name}: event ${e.code} (${e.type})")
         if (!local) when (e.type) {
-            NvtEventType.RECORD_STARTED -> _state.update { it.copy(recording = true, recordSeconds = 0, recordingSampledAt = currentTimeMillis()) }
-            NvtEventType.RECORD_STOPPED -> _state.update { it.copy(recording = false, recordSeconds = null) }
+            NvtEventType.RECORD_STARTED -> { recordingVersion++; _state.update { it.copy(recording = true, recordSeconds = 0, recordingSampledAt = currentTimeMillis()) } }
+            NvtEventType.RECORD_STOPPED -> { recordingVersion++; _state.update { it.copy(recording = false, recordSeconds = null) } }
             NvtEventType.SD_FULL -> _state.update { it.copy(sdFull = true) }
             NvtEventType.BATTERY_CHANGED, NvtEventType.BATTERY_LOW -> runCatchingCancellable { refreshStatus() }
             else -> Unit
@@ -363,6 +384,7 @@ class PvIntegration(
             ownRecordCmdAt = currentTimeMillis()
             b().setRecording(on)
             log(LogDirection.OUT, "${config.name}: record ${if (on) "start" else "stop"}")
+            recordingVersion++
             _state.update { it.copy(recording = on, recordSeconds = if (on) 0 else null, recordingSampledAt = currentTimeMillis()) }
         }
         runCatchingCancellable { refreshStatus() }
