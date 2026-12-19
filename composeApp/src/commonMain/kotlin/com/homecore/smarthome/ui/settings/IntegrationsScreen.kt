@@ -58,6 +58,7 @@ import androidx.compose.ui.window.Dialog
 import com.homecore.smarthome.model.IntegrationConfig
 import com.homecore.smarthome.model.IntegrationHealth
 import com.homecore.smarthome.model.IntegrationKind
+import com.homecore.smarthome.model.normalizeV720DeviceId
 import com.homecore.smarthome.model.IntegrationStatus
 import com.homecore.smarthome.presentation.AppTab
 import com.homecore.smarthome.presentation.SmartHomeViewModel
@@ -70,6 +71,7 @@ fun IntegrationKind.color(): Color = when (this) {
     IntegrationKind.TASMOTA -> HomeColors.Amber
     IntegrationKind.ESPHOME -> HomeColors.Mint
     IntegrationKind.CAMERA -> HomeColors.Coral
+    IntegrationKind.V720 -> HomeColors.Coral
 }
 
 private fun IntegrationKind.icon() = when (this) {
@@ -78,6 +80,7 @@ private fun IntegrationKind.icon() = when (this) {
     IntegrationKind.TASMOTA -> Icons.Rounded.SettingsInputAntenna
     IntegrationKind.ESPHOME -> Icons.Rounded.Memory
     IntegrationKind.CAMERA -> Icons.Rounded.Videocam
+    IntegrationKind.V720 -> Icons.Rounded.Videocam
 }
 
 /** Manage the ecosystems the standalone Local Hub talks to: add, pause, remove — with live health. */
@@ -136,7 +139,11 @@ fun IntegrationsScreen(vm: SmartHomeViewModel, arabic: Boolean, onBack: () -> Un
                         KindBadge(k)
                         Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
                             Text(if (arabic) k.labelAr else k.label, fontWeight = FontWeight.SemiBold)
-                            Text(if (arabic && k == IntegrationKind.CAMERA) "كاميرات Wi-Fi تدعم ONVIF أو RTSP أو MJPEG أو اللقطات" else k.blurb, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text(when {
+                                arabic && k == IntegrationKind.CAMERA -> "كاميرات Wi-Fi تدعم ONVIF أو RTSP أو MJPEG أو اللقطات"
+                                arabic && k == IntegrationKind.V720 -> "كاميرات A9 / Naxclow الصغيرة عبر نقطة الاتصال الخاصة بها (تجريبي)"
+                                else -> k.blurb
+                            }, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                         Icon(Icons.Rounded.Add, null, tint = k.color())
                     }
@@ -148,7 +155,7 @@ fun IntegrationsScreen(vm: SmartHomeViewModel, arabic: Boolean, onBack: () -> Un
     val dialogKind = adding ?: editing?.kind
     if (dialogKind != null) {
         IntegrationDialog(
-            initial = editing ?: IntegrationConfig("", dialogKind, if (arabic) dialogKind.labelAr else dialogKind.label, ""),
+            initial = editing ?: IntegrationConfig("", dialogKind, if (arabic) dialogKind.labelAr else dialogKind.label, dialogKind.defaultHost),
             arabic = arabic,
             onSave = { vm.addIntegration(it); adding = null; editing = null },
             onDismiss = { adding = null; editing = null },
@@ -201,6 +208,7 @@ private fun IntegrationDialog(initial: IntegrationConfig, arabic: Boolean, onSav
     var camProto by remember { mutableStateOf(initial.cameraProtocol) }
     var streamPath by remember { mutableStateOf(initial.streamPath) }
     var snapPath by remember { mutableStateOf(initial.snapshotPath) }
+    var v720Id by remember { mutableStateOf(initial.v720DeviceId) }
     val k = initial.kind
     Dialog(onDismissRequest = onDismiss) {
         GlassPanel(Modifier.widthIn(max = 480.dp).fillMaxWidth(), strong = true, opaque = true, contentPadding = 20.dp) {
@@ -217,6 +225,8 @@ private fun IntegrationDialog(initial: IntegrationConfig, arabic: Boolean, onSav
                         IntegrationKind.ESPHOME -> if (arabic) "يتطلب تفعيل web_server في ESPHome." else "Requires `web_server:` in the node's ESPHome YAML."
                         IntegrationKind.CAMERA -> if (arabic) "أدخل عنوان IP للكاميرا. «تلقائي» يجرّب ONVIF ثم مسارات MJPEG واللقطات الشائعة ثم RTSP. اسم المستخدم وكلمة المرور هما حساب الكاميرا (ONVIF/RTSP)."
                             else "Enter the camera's IP. Auto tries ONVIF, then common MJPEG & snapshot paths, then RTSP. Username/password are the camera's own (ONVIF/RTSP) account."
+                        IntegrationKind.V720 -> if (arabic) "اربط شبكة Wi-Fi لهذا الجهاز بنقطة اتصال الكاميرا (اسمها عادةً يبدأ بـ Nax_ أو بمعرّف الكاميرا، مثل Nax_22000C013F96)، ثم أضِفها. العنوان الافتراضي 192.168.169.1 والمنفذ 6123. ميزة تجريبية: الفيديو والاستماع والأشعة تحت الحمراء والقلب وإعادة التشغيل."
+                            else "Connect this device's Wi-Fi to the camera hotspot (name usually starts with Nax_ or the camera ID, e.g. Nax_22000C013F96), then add. Default address 192.168.169.1, port 6123. Experimental: video, listen, IR, flip, reboot."
                     },
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -227,11 +237,12 @@ private fun IntegrationDialog(initial: IntegrationConfig, arabic: Boolean, onSav
                     OutlinedTextField(port, { port = it.filter(Char::isDigit) }, label = { Text(if (arabic) "المنفذ" else "Port") }, singleLine = true,
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.weight(1f))
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (k != IntegrationKind.V720) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(user, { user = it }, label = { Text(if (arabic) "المستخدم (اختياري)" else "Username (optional)") }, singleLine = true, modifier = Modifier.weight(1f))
                     OutlinedTextField(pass, { pass = it }, label = { Text(if (arabic) "كلمة المرور" else "Password") }, singleLine = true,
                         visualTransformation = PasswordVisualTransformation(), modifier = Modifier.weight(1f))
                 }
+                if (k == IntegrationKind.V720) V720Fields(arabic, v720Id) { v720Id = it }
                 if (k == IntegrationKind.CAMERA) CameraFields(arabic, camProto, { camProto = it }, streamPath, { streamPath = it }, snapPath, { snapPath = it })
                 if (k == IntegrationKind.MQTT) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(dp, { dp = it.trim() }, label = { Text("Discovery prefix") }, singleLine = true, modifier = Modifier.weight(1f))
@@ -244,6 +255,7 @@ private fun IntegrationDialog(initial: IntegrationConfig, arabic: Boolean, onSav
                             name = name.ifBlank { k.label }, host = host, port = port.toIntOrNull() ?: k.defaultPort,
                             username = user, password = pass, discoveryPrefix = dp.ifBlank { "homeassistant" }, zigbee2mqttPrefix = z2m.ifBlank { "zigbee2mqtt" },
                             cameraProtocol = camProto, streamPath = streamPath.trim(), snapshotPath = snapPath.trim(),
+                            v720DeviceId = normalizeV720DeviceId(v720Id),
                         ))
                     }) { Text(if (arabic) "حفظ والاتصال" else "Save & connect") }
                 }
@@ -290,8 +302,31 @@ private fun CameraFields(
         placeholder = { Text("/snapshot.jpg  ·  /cgi-bin/snapshot.cgi") },
     )
     Text(
-        if (arabic) "ملاحظة: كاميرات السحابة «PPPP» التي تعمل مع تطبيقات V720 / A9 / PV Cam Viewer غير مدعومة بعد — فعّل ONVIF أو RTSP في الكاميرا إن أمكن."
-        else "Note: “PPPP” cloud cameras used with the V720 / A9 / PV Cam Viewer apps aren’t supported yet — enable ONVIF or RTSP on the camera if it offers it.",
+        if (arabic) "كاميرا V720 / A9 (Naxclow) تعمل بنقطة اتصال؟ استخدم تكامل «كاميرا V720 (نقطة اتصال)» بدلاً من هذا."
+        else "V720 / A9 (Naxclow) camera with its own hotspot? Use the “V720 camera (AP)” integration instead.",
+        style = MaterialTheme.typography.bodySmall, color = HomeColors.Amber,
+    )
+}
+
+@Composable
+private fun V720Fields(arabic: Boolean, deviceId: String, onDeviceId: (String) -> Unit) {
+    OutlinedTextField(
+        deviceId, onDeviceId, singleLine = true, modifier = Modifier.fillMaxWidth(),
+        label = { Text(if (arabic) "معرّف الكاميرا (اختياري)" else "Camera ID (optional)") },
+        placeholder = { Text("Nax_22000C013F96") },
+        supportingText = {
+            val n = normalizeV720DeviceId(deviceId)
+            Text(
+                when {
+                    deviceId.isBlank() -> if (arabic) "اتركه فارغاً ليُقرأ من الكاميرا. يمكنك لصق اسم الشبكة Nax_…" else "Leave blank to read it from the camera. You can paste the Nax_… hotspot name."
+                    else -> (if (arabic) "سيُستخدم: " else "Will use: ") + n
+                },
+            )
+        },
+    )
+    Text(
+        if (arabic) "التحدث عبر الكاميرا غير مدعوم بعد. الاستماع يعمل على أندرويد وسطح المكتب."
+        else "Talk-back isn't supported yet. Listening works on Android and desktop.",
         style = MaterialTheme.typography.bodySmall, color = HomeColors.Amber,
     )
 }

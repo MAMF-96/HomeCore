@@ -9,6 +9,11 @@ import com.homecore.smarthome.integration.camera.isJpeg
 import com.homecore.smarthome.integration.camera.mjpegFrames
 import com.homecore.smarthome.model.AutomationAction
 import com.homecore.smarthome.model.CameraProtocol
+import com.homecore.smarthome.model.CameraAction
+import com.homecore.smarthome.integration.camera.v720.V720Streams
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlin.test.assertNotNull
 import com.homecore.smarthome.model.CameraStreamKind
 import com.homecore.smarthome.model.AutomationRule
 import com.homecore.smarthome.model.AutomationTrigger
@@ -129,6 +134,28 @@ class LocalHubLiveTest {
             println("✓ paired '${paired.name}' ${paired.streamKind} ${paired.streamUrl}")
             assertEquals(DeviceType.CAMERA, paired.type)
             assertEquals(CameraStreamKind.MJPEG, paired.streamKind) // no credentials: ONVIF refused, open MJPEG still works
+
+            // Naxclow V720 camera (AP mode) on the sim's 127.0.0.1:6123: raw-TCP handshake, JPEG reassembly, A-law audio, IR.
+            hub.addIntegration(IntegrationConfig("", IntegrationKind.V720, "Nax Cam", "127.0.0.1", port = 6123, v720DeviceId = "Nax_ 22000c013f96"))
+            val nax = waitFor("V720 camera online with base info") { l -> l.any { it.name == "Nax Cam" && it.isOnline && it.firmwareVersion != null } }.named("Nax Cam")
+            assertEquals(CameraStreamKind.V720, nax.streamKind)
+            assertEquals("202212011602", nax.firmwareVersion)
+            assertEquals(88, nax.batteryPercent)
+            assertTrue(nax.streamUrl!!.endsWith("/22000C013F96"), nax.streamUrl)
+            val v720 = assertNotNull(V720Streams.get(nax.id))
+            val (v720Frames, v720Audio) = withTimeout(10_000) {
+                coroutineScope {
+                    val audio = async { v720.audio.take(2).toList() }
+                    v720.frames.take(3).toList() to audio.await()
+                }
+            }
+            assertTrue(v720Frames.size >= 2 && v720Frames.all { isJpeg(it) && it.size > 100 }, "V720 JPEG frames")
+            assertTrue(v720Frames.all { javax.imageio.ImageIO.read(java.io.ByteArrayInputStream(it)) != null }, "V720 frames decode")
+            assertTrue(v720Frames.map { it.contentHashCode() }.distinct().size >= 2, "V720 frames change")
+            assertTrue(v720Audio.size == 2 && v720Audio.all { pcm -> pcm.size == 800 && pcm.any { it > 1000 } && pcm.any { it < -1000 } }, "V720 A-law tone decoded")
+            println("✓ V720 ${v720Frames.map { it.size }} JPEG bytes + ${v720Audio.size}×${v720Audio.first().size} PCM samples")
+            hub.sendCommand(DeviceCommand(nax.id, cameraAction = CameraAction.IR_ON)).getOrThrow()
+            waitFor("V720 IR on") { l -> l.named("Nax Cam").irLedOn == true }
             assertTrue(hub.integrations.value.all { it.health == IntegrationHealth.Online }, hub.integrations.value.joinToString { "${it.config.name}=${it.health}" })
             assertEquals(DeviceType.LIGHT, all.named("Kitchen Bulb").type)
             assertEquals(22.5, all.named("Hall Sensor").temperatureC)
@@ -190,7 +217,7 @@ class LocalHubLiveTest {
             val hub2 = LocalHubRepository(scope, DebugLogger(), SettingsPreferencesStorage(settings), http) {}
             hub2.connect()
             withTimeout(15_000) { hub2.devices.first { l -> l.any { it.name == "Pendant" && it.room == RoomId.KITCHEN } } }
-            assertEquals(7, hub2.integrations.value.size)
+            assertEquals(8, hub2.integrations.value.size)
             assertEquals(1, hub2.scenes.value.size)
             assertEquals(1, hub2.automations.value.size)
             println("✓ state restored after restart")

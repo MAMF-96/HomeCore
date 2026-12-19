@@ -218,7 +218,7 @@ class CameraIntegration(
             CameraStreamKind.MJPEG -> looksLikeMjpeg(http, s, 5_000, config.host)
             CameraStreamKind.RTSP -> hostPortOf(s)?.let { (h, p) -> tcpProbe(h, p) } ?: false
             CameraStreamKind.HLS -> true
-            CameraStreamKind.SNAPSHOT -> false
+            CameraStreamKind.SNAPSHOT, CameraStreamKind.V720 -> false
         }
     }
 }

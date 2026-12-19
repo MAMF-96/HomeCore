@@ -8,6 +8,7 @@ import com.homecore.smarthome.integration.Integration
 import com.homecore.smarthome.integration.LanScanner
 import com.homecore.smarthome.integration.camera.CameraIntegration
 import com.homecore.smarthome.integration.camera.runCatchingCancellable
+import com.homecore.smarthome.integration.camera.v720.V720Integration
 import com.homecore.smarthome.integration.http.EspHomeIntegration
 import com.homecore.smarthome.integration.http.ShellyIntegration
 import com.homecore.smarthome.integration.http.TasmotaHttpIntegration
@@ -153,6 +154,7 @@ class LocalHubRepository(
         IntegrationKind.TASMOTA -> TasmotaHttpIntegration(c, logger, http)
         IntegrationKind.ESPHOME -> EspHomeIntegration(c, logger, http)
         IntegrationKind.CAMERA -> CameraIntegration(c, logger, http)
+        IntegrationKind.V720 -> V720Integration(c, logger)
     }
 
     private fun startIntegration(c: IntegrationConfig, hs: CoroutineScope) {
@@ -202,7 +204,7 @@ class LocalHubRepository(
 
     override suspend fun sendCommand(command: DeviceCommand): Result<SmartDevice> = runCatching {
         val device = devices.value.firstOrNull { it.id == command.deviceId } ?: throw CommandFailedException("Unknown device ${command.deviceId}")
-        if (!device.isControllable) throw CommandFailedException("${device.name} is read-only")
+        if (!device.isControllable && command.cameraAction == null) throw CommandFailedException("${device.name} is read-only")
         if (!device.isOnline) throw CommandFailedException("${device.name} is offline")
         val integration = running.value[device.id.substringBefore(':')] ?: throw CommandFailedException("Integration for ${device.name} is stopped")
         integration.send(device, command).getOrElse { throw CommandFailedException("${device.name}: ${it.message}") }

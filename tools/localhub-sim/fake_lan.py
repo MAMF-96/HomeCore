@@ -256,5 +256,106 @@ def ws_discovery():
                  '<d:XAddrs>http://127.0.0.1:8084/onvif/device_service</d:XAddrs><d:MetadataVersion>1</d:MetadataVersion></d:ProbeMatch></d:ProbeMatches></s:Body></s:Envelope>') % rel
         sk.sendto(reply.encode(), addr)
 threading.Thread(target=ws_discovery, daemon=True).start()
+
+# ---- Naxclow V720 / A9 camera in AP mode on 127.0.0.1:6123 (real camera: 192.168.169.1:6123), per intx82/a9-v720
+# v720_ap.py + its live-tcp capture. 20-byte header <LHBB8sL (len, cmd, msgFlag, dealFlag, fwdId, pkgId) + payload.
+# 114 -> devId JSON; 115 -> empty 115; 501 connect; 502/{code:4} base info; 502/{code:3} start, {code:0} stop live;
+# 100 heartbeat echoed. Live = cmd 1 JPEG in 1004-byte chunks (msgFlag 0), last chunk + 00 <u32 LE size>; cmd 4 = 800 B A-law.
+V720_HOST, V720_PORT = os.environ.get("V720_SIM_HOST", "127.0.0.1"), int(os.environ.get("V720_SIM_PORT", "6123"))
+V720_ID = "22000C013F96"
+V720_STATE = {"IrLed": 0, "mirrorFlip": 0}
+
+def v720_pkt(cmd, payload=b"", flag=0, fwd=b"\0" * 8, pkg_id=0):
+    return struct.pack("<LHBB8sL", len(payload), cmd, flag, 0, fwd, pkg_id) + payload
+
+def v720_json(obj):
+    return v720_pkt(0, json.dumps(obj).encode())
+
+def alaw_encode(sample):
+    # ITU-T G.711 linear (16-bit) -> A-law
+    seg_end = (0xFF, 0x1FF, 0x3FF, 0x7FF, 0xFFF, 0x1FFF, 0x3FFF, 0x7FFF)
+    pcm = sample >> 3
+    if pcm >= 0: mask = 0xD5
+    else: mask = 0x55; pcm = -pcm - 1
+    seg = 0
+    while seg < 8 and pcm > (seg_end[seg] >> 3): seg += 1
+    if seg >= 8: return 0x7F ^ mask
+    aval = seg << 4
+    aval |= (pcm >> 1) & 0x0F if seg < 2 else (pcm >> seg) & 0x0F
+    return aval ^ mask
+
+import math
+V720_TONE = bytes(alaw_encode(int(8000 * math.sin(2 * math.pi * 440 * i / 8000))) for i in range(800))
+
+def v720_client(sk, addr):
+    import socket as _s
+    sk.setsockopt(_s.IPPROTO_TCP, _s.TCP_NODELAY, 1)
+    lock = threading.Lock()
+    live = {"on": False}
+    alive = {"on": True}
+    def send(b):
+        with lock: sk.sendall(b)
+    def streamer():
+        n, pid = 0, 0
+        while alive["on"]:
+            if live["on"]:
+                try:
+                    frame = jpeg(n); n += 1
+                    data = frame + b"\0" + struct.pack("<L", len(frame))
+                    for i in range(0, len(data), 1004):
+                        pid += 1; send(v720_pkt(1, data[i:i + 1004], pkg_id=pid))
+                    pid += 1; send(v720_pkt(4, V720_TONE, pkg_id=pid))
+                except OSError:
+                    return
+            time.sleep(0.1)
+    threading.Thread(target=streamer, daemon=True).start()
+    buf = b""
+    try:
+        while True:
+            d = sk.recv(4096)
+            if not d: break
+            buf += d
+            while len(buf) >= 20:
+                ln, cmd, flag, deal, fwd, pid = struct.unpack("<LHBB8sL", buf[:20])
+                if len(buf) < 20 + ln: break
+                payload, buf = buf[20:20 + ln], buf[20 + ln:]
+                if cmd == 114:
+                    send(v720_pkt(114, json.dumps({"devId": V720_ID, "devName": "mini_camera", "devModel": "JX-E8", "battery": 88}).encode()))
+                elif cmd == 115:
+                    send(v720_pkt(115))
+                elif cmd == 100:
+                    send(v720_pkt(100, fwd=b"00000000"))
+                elif cmd == 0:
+                    j = json.loads(payload.decode())
+                    print("V720 <-", j, flush=True)
+                    if j.get("code") == 501:
+                        send(v720_json({"code": 501, "target": V720_ID, "status": 200}))
+                    elif j.get("code") == 502:
+                        ct = j.get("content", {}); code = ct.get("code")
+                        if code == 4:
+                            send(v720_json({"code": 502, "target": V720_ID, "content": dict(code=4, devPower=88, speedGrade=1, wifiName="NAXCLOW",
+                                sdDevStatus=0, version="202212011602", **V720_STATE)}))
+                        elif code == 3: live["on"] = True
+                        elif code == 0: live["on"] = False
+                        elif code == 202: V720_STATE["IrLed"] = int(ct.get("IrLed", 0))
+                        elif code == 216: V720_STATE["mirrorFlip"] = int(ct.get("mirrorFlip", 0))
+                        elif code == 299: break
+    except (OSError, ValueError):
+        pass
+    finally:
+        alive["on"] = False
+        sk.close()
+
+def v720_server():
+    srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    try:
+        srv.bind((V720_HOST, V720_PORT)); srv.listen(8)
+    except OSError as e:
+        print("v720 sim disabled:", e, flush=True); return
+    while True:
+        cl, addr = srv.accept()
+        threading.Thread(target=v720_client, args=(cl, addr), daemon=True).start()
+threading.Thread(target=v720_server, daemon=True).start()
 print("http sims ready", flush=True)
 while True: time.sleep(3600)

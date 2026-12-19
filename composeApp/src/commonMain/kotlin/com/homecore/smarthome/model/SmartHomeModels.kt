@@ -17,7 +17,11 @@ enum class DeviceType { SWITCH, LIGHT, AC, SENSOR, CAMERA }
 
 /** How a camera's [SmartDevice.streamUrl] is played: MJPEG/SNAPSHOT run everywhere, RTSP/HLS need a native player. */
 @Serializable
-enum class CameraStreamKind { MJPEG, SNAPSHOT, RTSP, HLS }
+enum class CameraStreamKind { MJPEG, SNAPSHOT, RTSP, HLS, /** Naxclow V720 raw-TCP JPEG + G.711 stream, served in-process by the V720 integration. */ V720 }
+
+/** One-shot camera actions (cameras are otherwise read-only). */
+@Serializable
+enum class CameraAction { IR_ON, IR_OFF, FLIP_ON, FLIP_OFF, REBOOT }
 
 @Serializable
 enum class AcMode { COOL, HEAT, FAN, AUTO }
@@ -64,6 +68,12 @@ data class SmartDevice(
     val snapshotUrl: String? = null,
     val streamKind: CameraStreamKind? = null,
     val hasAudio: Boolean? = null,
+    /** Camera: infrared night LED state, when the camera reports it. */
+    val irLedOn: Boolean? = null,
+    /** Camera: picture flipped (mirror/upside-down), when the camera reports it. */
+    val imageFlipped: Boolean? = null,
+    val firmwareVersion: String? = null,
+    val model: String? = null,
 ) {
     fun displayName(arabic: Boolean) = if (arabic) nameAr else name
     /** Sensors and cameras have no on/off: they are watched, not switched. */
@@ -80,6 +90,8 @@ data class DeviceCommand(
     val rgbHex: String? = null,
     val targetTempC: Int? = null,
     val acMode: AcMode? = null,
+    /** Camera-only action (IR LED, flip, reboot). Allowed on otherwise read-only cameras. */
+    val cameraAction: CameraAction? = null,
 )
 
 fun SmartDevice.apply(command: DeviceCommand): SmartDevice = copy(
@@ -89,6 +101,8 @@ fun SmartDevice.apply(command: DeviceCommand): SmartDevice = copy(
     rgbHex = command.rgbHex ?: rgbHex,
     targetTempC = command.targetTempC?.coerceIn(AC_MIN_TEMP, AC_MAX_TEMP) ?: targetTempC,
     acMode = command.acMode ?: acMode,
+    irLedOn = when (command.cameraAction) { CameraAction.IR_ON -> true; CameraAction.IR_OFF -> false; else -> irLedOn },
+    imageFlipped = when (command.cameraAction) { CameraAction.FLIP_ON -> true; CameraAction.FLIP_OFF -> false; else -> imageFlipped },
 )
 
 const val AC_MIN_TEMP = 16

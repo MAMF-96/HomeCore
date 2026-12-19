@@ -34,6 +34,9 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.homecore.smarthome.integration.camera.fetchSnapshot
 import com.homecore.smarthome.integration.camera.mjpegFrames
+import com.homecore.smarthome.integration.camera.v720.ALaw
+import com.homecore.smarthome.integration.camera.v720.V720Streams
+import kotlinx.coroutines.channels.BufferOverflow
 import com.homecore.smarthome.model.CameraStreamKind
 import com.homecore.smarthome.model.SmartDevice
 import com.homecore.smarthome.platform.currentTimeMillis
@@ -84,6 +87,7 @@ fun CameraView(device: SmartDevice, modifier: Modifier = Modifier, muted: Boolea
         val stream = device.streamUrl
         when {
             !device.isOnline -> CameraMessage(s.offline)
+            device.streamKind == CameraStreamKind.V720 -> V720View(device.id, Modifier.fillMaxSize(), contentScale, muted)
             stream != null && device.streamKind == CameraStreamKind.MJPEG -> MjpegView(stream, Modifier.fillMaxSize(), contentScale, credentialHost = device.ipAddress)
             stream != null && (device.streamKind == CameraStreamKind.RTSP || device.streamKind == CameraStreamKind.HLS) ->
                 NativeVideoPlayer(stream, muted, Modifier.fillMaxSize(), device.snapshotUrl)
@@ -104,6 +108,8 @@ fun CameraThumbnail(device: SmartDevice, modifier: Modifier = Modifier, refreshM
         val stream = device.streamUrl
         when {
             !device.isOnline -> Icon(Icons.Rounded.VideocamOff, null, tint = Color.White.copy(alpha = 0.5f))
+            // A card must not keep a V720 camera streaming (it streams while anyone collects): static icon.
+            device.streamKind == CameraStreamKind.V720 -> Icon(Icons.Rounded.Videocam, null, tint = Color.White.copy(alpha = 0.6f), modifier = Modifier.size(32.dp))
             snap != null -> SnapshotView(snap, refreshMs, Modifier.fillMaxSize(), ContentScale.Crop, quiet = true, credentialHost = device.ipAddress)
             stream != null && device.streamKind == CameraStreamKind.MJPEG -> MjpegGrabView(stream, refreshMs, Modifier.fillMaxSize(), device.ipAddress)
             stream != null -> Icon(Icons.Rounded.Videocam, null, tint = Color.White.copy(alpha = 0.6f), modifier = Modifier.size(32.dp))
@@ -153,6 +159,45 @@ fun MjpegView(url: String, modifier: Modifier = Modifier, contentScale: ContentS
         }
     }
     FrameBox(frame, error, modifier, contentScale)
+}
+
+/**
+ * Naxclow V720 camera: JPEG frames come from the in-process [V720Streams] session (collecting starts the camera's
+ * live stream). Decoding is conflated and capped at [maxFps]; the work stops below STARTED. [muted] = false plays
+ * the camera microphone where [pcmPlaybackSupported].
+ */
+@Composable
+fun V720View(deviceId: String, modifier: Modifier = Modifier, contentScale: ContentScale = ContentScale.Fit, muted: Boolean = true, maxFps: Int = 15) {
+    val s = LocalStrings.current
+    val started = rememberIsStarted()
+    val stream by remember(deviceId) { V720Streams.observe(deviceId) }.collectAsState(V720Streams.get(deviceId))
+    var frame by remember(deviceId) { mutableStateOf<ImageBitmap?>(null) }
+    var error by remember(deviceId) { mutableStateOf<String?>(null) }
+    val src = stream
+    LaunchedEffect(src, started) {
+        if (!started || src == null) return@LaunchedEffect
+        val minGap = 1_000L / maxFps.coerceAtLeast(1)
+        var last = 0L
+        src.frames.buffer(Channel.CONFLATED).collect { bytes ->
+            val now = currentTimeMillis()
+            if (now - last >= minGap) {
+                decode(bytes)?.let { frame = it; error = null; last = now } ?: run { error = if (s.isArabic) "إطار تالف" else "Bad frame" }
+            }
+        }
+    }
+    LaunchedEffect(src, started, muted) {
+        if (!started || src == null || muted || !pcmPlaybackSupported) return@LaunchedEffect
+        withContext(audioDispatcher) {
+            val player = openPcmPlayer(ALaw.SAMPLE_RATE) ?: return@withContext
+            try {
+                src.audio.buffer(32, BufferOverflow.DROP_OLDEST).collect { player.write(it) }
+            } finally {
+                player.close()
+            }
+        }
+    }
+    if (src == null) CameraMessage(if (s.isArabic) "كاميرا V720 غير متصلة" else "V720 camera not connected", modifier)
+    else FrameBox(frame, error, modifier, contentScale)
 }
 
 /** Grabs a single MJPEG frame every [refreshMs] (cheap thumbnail for cameras without a snapshot URL). */

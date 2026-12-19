@@ -4,12 +4,14 @@ import kotlinx.serialization.Serializable
 
 /** Device ecosystems the standalone Local Hub talks to directly — no Home Assistant server needed. */
 @Serializable
-enum class IntegrationKind(val label: String, val labelAr: String, val defaultPort: Int, val blurb: String) {
+enum class IntegrationKind(val label: String, val labelAr: String, val defaultPort: Int, val blurb: String, val defaultHost: String = "") {
     MQTT("MQTT broker", "وسيط MQTT", 1883, "Zigbee2MQTT, Tasmota, ESPHome & any HA-discovery device"),
     SHELLY("Shelly", "شيلي", 80, "Gen1 & Gen2+ relays, plugs, dimmers"),
     TASMOTA("Tasmota (HTTP)", "تاسموتا (HTTP)", 80, "Sonoff & other Tasmota plugs, bulbs, sensors"),
     ESPHOME("ESPHome", "ESPHome", 80, "ESPHome nodes with web_server enabled"),
     CAMERA("IP camera", "كاميرا IP", 80, "ONVIF, RTSP, MJPEG & snapshot Wi-Fi cameras"),
+    /** Experimental: Naxclow "V720" / A9 mini cameras in AP (hotspot) mode, raw TCP on 192.168.169.1:6123. */
+    V720("V720 camera (AP)", "كاميرا V720 (نقطة اتصال)", 6123, "A9 / Naxclow mini cameras over their own Wi-Fi hotspot (experimental)", "192.168.169.1"),
 }
 
 /** How the camera integration finds the video: AUTO tries ONVIF, then common MJPEG/snapshot paths, then RTSP. */
@@ -39,6 +41,8 @@ data class IntegrationConfig(
     val onvifPath: String = DEFAULT_ONVIF_PATH,
     /** Camera only. */
     val cameraProtocol: CameraProtocol = CameraProtocol.AUTO,
+    /** V720 only: the camera's 12-hex Naxclow ID (hotspot `Nax_<ID>`). Blank = learnt from the camera. */
+    val v720DeviceId: String = "",
     val enabled: Boolean = true,
 )
 
@@ -71,3 +75,7 @@ data class IntegrationStatus(
     val health: IntegrationHealth,
     val deviceCount: Int,
 )
+
+/** Normalises what a user may paste for a V720 camera ID: `Nax_22000C013F96`, ` 22000c013f96 ` → `22000C013F96`. */
+fun normalizeV720DeviceId(raw: String): String =
+    raw.trim().removePrefix("Nax_").removePrefix("NAX_").removePrefix("nax_").filterNot { it.isWhitespace() || it == '_' || it == '-' || it == ':' }.uppercase()

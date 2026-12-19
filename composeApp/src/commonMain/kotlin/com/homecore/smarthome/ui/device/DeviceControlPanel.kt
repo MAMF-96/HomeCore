@@ -5,6 +5,9 @@ import com.homecore.smarthome.model.CameraStreamKind
 import com.homecore.smarthome.integration.camera.redactCredentials
 import com.homecore.smarthome.ui.camera.CameraView
 import com.homecore.smarthome.ui.camera.nativeVideoSupported
+import com.homecore.smarthome.ui.camera.pcmPlaybackSupported
+import com.homecore.smarthome.model.CameraAction
+import com.homecore.smarthome.model.DeviceCommand
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material.icons.automirrored.rounded.VolumeOff
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
@@ -157,7 +160,7 @@ fun DeviceControlPanel(
             DeviceType.AC -> AcControls(device, vm, arabic)
             DeviceType.SWITCH -> SwitchControls(device)
             DeviceType.SENSOR -> SensorControls(device)
-            DeviceType.CAMERA -> CameraControls(device, arabic)
+            DeviceType.CAMERA -> CameraControls(device, vm, arabic)
         }
         if (device.type != DeviceType.CAMERA) DeviceHistory(device, vm, arabic)
         Spacer(Modifier.height(12.dp))
@@ -442,11 +445,12 @@ private fun DeviceEditDialog(device: SmartDevice, arabic: Boolean, onSave: (Stri
 // ------------------------------------------ CAMERA ------------------------------------------
 
 @Composable
-private fun CameraControls(d: SmartDevice, arabic: Boolean) {
+private fun CameraControls(d: SmartDevice, vm: SmartHomeViewModel, arabic: Boolean) {
     var muted by remember(d.id) { mutableStateOf(true) }
     var fullscreen by remember(d.id) { mutableStateOf(false) }
     val native = d.streamKind == CameraStreamKind.RTSP || d.streamKind == CameraStreamKind.HLS
-    val canListen = native && nativeVideoSupported && d.hasAudio != false
+    val v720 = d.streamKind == CameraStreamKind.V720
+    val canListen = (native && nativeVideoSupported && d.hasAudio != false) || (v720 && pcmPlaybackSupported)
     if (!fullscreen) {
         Box(Modifier.fillMaxWidth().aspectRatio(16f / 9f).clip(RoundedCornerShape(20.dp))) {
             CameraView(d, Modifier.fillMaxSize(), muted = muted)
@@ -478,12 +482,60 @@ private fun CameraControls(d: SmartDevice, arabic: Boolean) {
             Text(if (arabic) "ملء الشاشة" else "Fullscreen")
         }
     }
-    Section(if (arabic) "البث" else "Stream", d.streamKind?.name) {
+    if (v720) V720Controls(d, vm, arabic)
+    else Section(if (arabic) "البث" else "Stream", d.streamKind?.name) {
         listOfNotNull(
             d.streamUrl?.let { (if (arabic) "الفيديو: " else "Video: ") + redactCredentials(it) },
             d.snapshotUrl?.let { (if (arabic) "اللقطة: " else "Snapshot: ") + redactCredentials(it) },
             if (d.hasAudio == true) (if (arabic) "الكاميرا تدعم الصوت (الميكروفون)" else "Camera has audio (microphone)") else null,
             if (native && !nativeVideoSupported) (if (arabic) "البث المباشر RTSP متاح على أندرويد؛ هنا تُعرض لقطات." else "RTSP live view plays on Android; this platform shows snapshots.") else null,
         ).forEach { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+    }
+}
+
+/** Naxclow V720 extras: IR night LED, image flip, reboot, and what the camera told us about itself. */
+@Composable
+private fun V720Controls(d: SmartDevice, vm: SmartHomeViewModel, arabic: Boolean) {
+    var confirmReboot by remember(d.id) { mutableStateOf(false) }
+    Section(if (arabic) "كاميرا V720" else "V720 camera", if (arabic) "تجريبي" else "Experimental") {
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            androidx.compose.material3.FilterChip(
+                selected = d.irLedOn == true, enabled = d.isOnline,
+                onClick = { vm.send(DeviceCommand(d.id, cameraAction = if (d.irLedOn == true) CameraAction.IR_OFF else CameraAction.IR_ON)) },
+                label = { Text(if (arabic) "رؤية ليلية (IR)" else "Night IR") },
+            )
+            androidx.compose.material3.FilterChip(
+                selected = d.imageFlipped == true, enabled = d.isOnline,
+                onClick = { vm.send(DeviceCommand(d.id, cameraAction = if (d.imageFlipped == true) CameraAction.FLIP_OFF else CameraAction.FLIP_ON)) },
+                label = { Text(if (arabic) "قلب الصورة" else "Flip image") },
+            )
+            androidx.compose.material3.TextButton(enabled = d.isOnline, onClick = { confirmReboot = true }) {
+                Text(if (arabic) "إعادة تشغيل" else "Reboot")
+            }
+        }
+        listOfNotNull(
+            d.streamUrl?.substringAfterLast('/')?.takeIf { it.isNotBlank() && it != "deadbeef" }?.let { (if (arabic) "معرّف الكاميرا: " else "Camera ID: ") + it },
+            d.model?.let { (if (arabic) "الطراز: " else "Model: ") + it },
+            (if (arabic) "البرنامج الثابت: " else "Firmware: ") + (d.firmwareVersion ?: if (arabic) "غير معروف" else "unknown"),
+            d.batteryPercent?.let { (if (arabic) "البطارية: " else "Battery: ") + "$it%" },
+            if (pcmPlaybackSupported) (if (arabic) "الصوت: ميكروفون الكاميرا (G.711، 8 كيلوهرتز)" else "Audio: camera microphone (G.711, 8 kHz)")
+            else (if (arabic) "الاستماع غير مدعوم على هذه المنصة بعد" else "Listening isn't supported on this platform yet"),
+            if (arabic) "التحدث عبر الكاميرا: غير مدعوم بعد" else "Talk-back: not supported yet",
+        ).forEach { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+    }
+    if (confirmReboot) {
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { confirmReboot = false },
+            title = { Text(if (arabic) "إعادة تشغيل الكاميرا؟" else "Reboot camera?") },
+            confirmButton = {
+                androidx.compose.material3.TextButton(onClick = {
+                    confirmReboot = false
+                    vm.send(DeviceCommand(d.id, cameraAction = CameraAction.REBOOT))
+                }) { Text(if (arabic) "إعادة تشغيل" else "Reboot") }
+            },
+            dismissButton = {
+                androidx.compose.material3.TextButton(onClick = { confirmReboot = false }) { Text(if (arabic) "إلغاء" else "Cancel") }
+            },
+        )
     }
 }
