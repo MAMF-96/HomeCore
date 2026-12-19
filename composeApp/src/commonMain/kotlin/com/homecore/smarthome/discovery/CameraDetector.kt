@@ -6,6 +6,10 @@ import com.homecore.smarthome.integration.camera.discoverOnvifCameras
 import com.homecore.smarthome.integration.camera.fetchSnapshot
 import com.homecore.smarthome.integration.camera.looksLikeMjpeg
 import com.homecore.smarthome.integration.camera.runCatchingCancellable
+import com.homecore.smarthome.integration.camera.pv.Hisi
+import com.homecore.smarthome.integration.camera.pv.HisiClient
+import com.homecore.smarthome.integration.camera.pv.NovatekClient
+import com.homecore.smarthome.integration.camera.pv.Nvt
 import com.homecore.smarthome.integration.camera.v720.V720
 import com.homecore.smarthome.integration.camera.v720.V720Messages
 import com.homecore.smarthome.integration.camera.v720.V720StreamDecoder
@@ -44,6 +48,10 @@ data class CameraProbeOptions(
     val v720Port: Int = V720.PORT,
     /** V720 cameras in AP mode always live here; probed even when it is not on the phone's subnet. Null = skip. */
     val v720Gateway: String? = V720.DEFAULT_HOST,
+    /** HTTP port of LawMate PV / Novatek cameras (`/?custom=1&cmd=3012`). */
+    val pvPort: Int = Nvt.HTTP_PORT,
+    /** PV cameras in AP mode live here (Novatek 192.168.1.254, HiSilicon 192.168.0.1); probed even off the phone's subnet. */
+    val pvGateways: List<String> = listOf(Nvt.DEFAULT_HOST, Hisi.DEFAULT_HOST),
     val onvif: Boolean = true,
     val onvifTimeoutMs: Long = 3_000,
     val tcpTimeoutMs: Long = 700,
@@ -56,9 +64,33 @@ fun interface VendorCameraProbe {
     suspend fun probe(host: String, selector: TcpConnector): FoundCamera?
 }
 
-/** TODO: PV Cam Viewer / LawMate cameras. Their discovery packet is not documented yet, so nothing is reported. */
-object PvCameraProbe : VendorCameraProbe {
-    override suspend fun probe(host: String, selector: TcpConnector): FoundCamera? = null
+/**
+ * LawMate PV cameras (PV Cam Viewer), detected the way the vendor app does:
+ *  - Novatek: `GET /?custom=1&cmd=3012` answers `<Function><Cmd>3012</Cmd><Status>0</Status><String>firmware</String>…`,
+ *    the firmware string names the model (`PV-CC10W`…);
+ *  - HiSilicon: `GET /cgi-bin/hisnet/getdeviceattr.cgi?` answers `var softversion="…PV-WT20W…";`.
+ * A reply of either family without a known model is still reported.
+ */
+class PvCameraProbe(private val http: HttpClient, private val port: Int = Nvt.HTTP_PORT, private val timeoutMs: Long = 2_500) : VendorCameraProbe {
+    override suspend fun probe(host: String, selector: TcpConnector): FoundCamera? = withTimeoutOrNull(2 * timeoutMs + 1_000) {
+        val open = withTimeoutOrNull(timeoutMs) { runCatchingCancellable { selector.connect(host, port).close(); true }.getOrDefault(false) } ?: false
+        if (!open) return@withTimeoutOrNull null
+        novatek(host) ?: hisi(host)
+    }
+
+    private suspend fun novatek(host: String): FoundCamera? = runCatchingCancellable {
+        val reply = Nvt.parseReply(NovatekClient(http, host, port, timeoutMs).raw(Nvt.CMD_FIRMWARE))
+        if (reply.cmd != Nvt.CMD_FIRMWARE || !reply.ok) return@runCatchingCancellable null
+        val model = reply.string?.let(Nvt::matchModel)
+        FoundCamera.of(FoundCameraKind.PV, host, port, label = model ?: "PV camera", detail = listOfNotNull("PV/LawMate Novatek", reply.string).joinToString(" · "))
+    }.getOrNull()
+
+    private suspend fun hisi(host: String): FoundCamera? = runCatchingCancellable {
+        val a = HisiClient(http, host, port, timeoutMs).deviceAttr()
+        val fw = a["softversion"] ?: a["model"] ?: ""
+        val model = Hisi.matchModel(fw) ?: a["model"]?.let(Hisi::matchModel)
+        FoundCamera.of(FoundCameraKind.PV, host, port, label = model ?: "PV camera", detail = listOfNotNull("PV/LawMate HiSilicon", fw.ifBlank { null }).joinToString(" · "))
+    }.getOrNull()
 }
 
 class LanCameraDetector(
@@ -66,7 +98,7 @@ class LanCameraDetector(
     private val options: CameraProbeOptions = CameraProbeOptions(),
     private val localIp: () -> String? = ::localIpv4,
     private val configuredHosts: () -> Collection<String> = { emptyList() },
-    private val vendorProbes: List<VendorCameraProbe> = listOf(PvCameraProbe),
+    private val vendorProbes: List<VendorCameraProbe> = listOf(PvCameraProbe(http, options.pvPort, options.httpTimeoutMs.coerceAtLeast(2_000))),
 ) : CameraDetector {
 
     override fun detect(): Flow<FoundCamera> = channelFlow {
@@ -79,6 +111,9 @@ class LanCameraDetector(
                 hosts.forEach { ip -> launch { gate.withPermit { probeHost(ip, selector) } } }
                 options.v720Gateway?.takeIf { it !in hosts }?.let { gw ->
                     launch { gate.withPermit { v720(gw, selector)?.let { send(it) } } }
+                }
+                options.pvGateways.filter { it !in hosts }.forEach { gw ->
+                    launch { gate.withPermit { vendorProbes.forEach { v -> v.probe(gw, selector)?.let { send(it) } } } }
                 }
             }
         } finally {

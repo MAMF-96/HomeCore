@@ -7,5 +7,5 @@ import androidx.compose.ui.Modifier
 actual val nativeVideoSupported: Boolean = false
 
 @Composable
-actual fun NativeVideoPlayer(url: String, muted: Boolean, modifier: Modifier, fallbackSnapshotUrl: String?) =
+actual fun NativeVideoPlayer(url: String, muted: Boolean, modifier: Modifier, fallbackSnapshotUrl: String?, paused: Boolean) =
     RtspFallback(url, fallbackSnapshotUrl, modifier)

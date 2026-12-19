@@ -12,6 +12,8 @@ enum class IntegrationKind(val label: String, val labelAr: String, val defaultPo
     CAMERA("IP camera", "كاميرا IP", 80, "ONVIF, RTSP, MJPEG & snapshot Wi-Fi cameras"),
     /** Experimental: Naxclow "V720" / A9 mini cameras in AP (hotspot) mode, raw TCP on 192.168.169.1:6123. */
     V720("V720 camera (AP)", "كاميرا V720 (نقطة اتصال)", 6123, "A9 / Naxclow mini cameras over their own Wi-Fi hotspot (experimental)", "192.168.169.1"),
+    /** LawMate PV-series cameras (PV-CC10W coffee cup…) on their own Wi-Fi: Novatek HTTP/XML API on 192.168.1.254, RTSP live view. */
+    PV_NOVATEK("PV camera (LawMate)", "كاميرا PV (لوميت)", 80, "LawMate PV cameras (PV Cam Viewer, e.g. PV-CC10W coffee cup) over their own Wi-Fi", "192.168.1.254"),
 }
 
 /** How the camera integration finds the video: AUTO tries ONVIF, then common MJPEG/snapshot paths, then RTSP. */
@@ -43,6 +45,8 @@ data class IntegrationConfig(
     val cameraProtocol: CameraProtocol = CameraProtocol.AUTO,
     /** V720 only: the camera's 12-hex Naxclow ID (hotspot `Nax_<ID>`). Blank = learnt from the camera. */
     val v720DeviceId: String = "",
+    /** PV (Novatek) only: TCP port of the camera's event socket (3333 on real cameras; tests point it elsewhere). */
+    val pvEventPort: Int = 3333,
     val enabled: Boolean = true,
 )
 

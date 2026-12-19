@@ -18,6 +18,12 @@ import com.homecore.smarthome.ui.camera.toNotice
 import com.homecore.smarthome.media.MediaSaver
 import com.homecore.smarthome.integration.camera.v720.V720SdState
 import com.homecore.smarthome.integration.camera.v720.V720Streams
+import com.homecore.smarthome.integration.camera.pv.PvCamera
+import com.homecore.smarthome.integration.camera.pv.PvCameras
+import com.homecore.smarthome.integration.camera.pv.PvState
+import com.homecore.smarthome.ui.camera.PvSdCardDialog
+import com.homecore.smarthome.ui.camera.formatBytesShort
+import com.homecore.smarthome.ui.camera.pvBatteryLabel
 import androidx.compose.material.icons.rounded.PhotoCamera
 import androidx.compose.material.icons.rounded.FiberManualRecord
 import androidx.compose.material.icons.rounded.Stop
@@ -475,6 +481,7 @@ private fun CameraControls(d: SmartDevice, vm: SmartHomeViewModel, arabic: Boole
     val scope = rememberCoroutineScope()
     val native = d.streamKind == CameraStreamKind.RTSP || d.streamKind == CameraStreamKind.HLS
     val v720 = d.streamKind == CameraStreamKind.V720
+    val pvCam by remember(d.id) { PvCameras.observe(d.id) }.collectAsState(PvCameras.get(d.id))
     val canListen = (native && nativeVideoSupported && d.hasAudio != false) || (v720 && pcmPlaybackSupported)
     // One picture source for the inline view AND the fullscreen dialog (V720 / MJPEG / snapshots): opening fullscreen
     // reuses it instead of tearing the stream down and re-subscribing — that hand-over is what left fullscreen spinning.
@@ -527,6 +534,7 @@ private fun CameraControls(d: SmartDevice, vm: SmartHomeViewModel, arabic: Boole
                         Icon(if (muted) Icons.AutoMirrored.Rounded.VolumeOff else Icons.AutoMirrored.Rounded.VolumeUp, if (muted) (if (arabic) "استماع" else "Listen") else (if (arabic) "كتم" else "Mute"))
                     }
                     if (canPhoto) FilledTonalIconButton(onClick = ::photo) { Icon(Icons.Rounded.PhotoCamera, if (arabic) "التقاط صورة" else "Take photo") }
+                    pvCam?.let { cam -> PvFullscreenButtons(cam, arabic) { notice = it } }
                     if (canRecord) FilledTonalIconButton(enabled = !recorder.saving, onClick = ::toggleRecord) {
                         Icon(if (recorder.recording) Icons.Rounded.Stop else Icons.Rounded.FiberManualRecord, if (recorder.recording) (if (arabic) "إيقاف التسجيل" else "Stop recording") else (if (arabic) "تسجيل فيديو" else "Record video"),
                             tint = if (recorder.recording) Color(0xFFE53935) else LocalContentColor.current)
@@ -571,11 +579,13 @@ private fun CameraControls(d: SmartDevice, vm: SmartHomeViewModel, arabic: Boole
         if (arabic) "تسجيل الفيديو غير متاح في المتصفح؛ استخدم تطبيق أندرويد أو iOS أو سطح المكتب." else "Video recording isn't available in the browser; use the Android, iOS or desktop app.",
         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
     )
-    if (native) Text(
+    if (native && pvCam == null) Text(
         if (arabic) "الصور والتسجيل متاحة لكاميرات V720 وMJPEG؛ بث RTSP/HLS يُعرض فقط." else "Photo and recording work for V720 and MJPEG cameras; RTSP/HLS streams are view-only.",
         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
     )
+    val pv = pvCam
     if (v720) V720Controls(d, vm, arabic, onNotice = { notice = it })
+    else if (pv != null) PvControls(d, pv, vm, arabic, onNotice = { notice = it })
     else Section(if (arabic) "البث" else "Stream", d.streamKind?.name) {
         listOfNotNull(
             d.streamUrl?.let { (if (arabic) "الفيديو: " else "Video: ") + redactCredentials(it) },
@@ -659,6 +669,143 @@ private fun V720Controls(d: SmartDevice, vm: SmartHomeViewModel, arabic: Boolean
             dismissButton = {
                 androidx.compose.material3.TextButton(onClick = { confirmReboot = false }) { Text(if (arabic) "إلغاء" else "Cancel") }
             },
+        )
+    }
+}
+
+
+/** Runs a PV camera command, reporting failures (and optional success text) in the panel's notice bar. */
+private fun pvRun(scope: kotlinx.coroutines.CoroutineScope, onNotice: (CaptureNotice) -> Unit, ok: String? = null, block: suspend () -> Unit) {
+    scope.launch {
+        runCatching { block() }
+            .onSuccess { ok?.let { onNotice(CaptureNotice(it)) } }
+            .onFailure { if (it !is kotlinx.coroutines.CancellationException) onNotice(CaptureNotice(it.message ?: "Error", isError = true)) }
+    }
+}
+
+/** Elapsed camera-side recording time, ticking locally between polls. */
+@Composable
+private fun pvElapsed(st: PvState): String =
+    rememberElapsed(st.recordingSampledAt - (st.recordSeconds ?: 0) * 1000, st.recording)
+
+/** Record / photo in the fullscreen view (the picture is the camera's own RTSP stream; files land on its SD card). */
+@Composable
+private fun PvFullscreenButtons(cam: PvCamera, arabic: Boolean, onNotice: (CaptureNotice) -> Unit) {
+    val st by cam.state.collectAsState()
+    val scope = rememberCoroutineScope()
+    FilledTonalIconButton(enabled = st.connected && !st.busy, onClick = {
+        pvRun(scope, onNotice, if (arabic) "تم التقاط صورة على بطاقة الكاميرا" else "Photo taken on the camera's SD card") { cam.takePhoto() }
+    }) { Icon(Icons.Rounded.PhotoCamera, if (arabic) "التقاط صورة" else "Take photo") }
+    FilledTonalIconButton(enabled = st.connected && !st.busy, onClick = { pvRun(scope, onNotice) { cam.setRecording(!st.recording) } }) {
+        Icon(if (st.recording) Icons.Rounded.Stop else Icons.Rounded.FiberManualRecord, if (st.recording) (if (arabic) "إيقاف التسجيل" else "Stop recording") else (if (arabic) "تسجيل فيديو" else "Record video"), tint = Color(0xFFE53935))
+    }
+}
+
+/** LawMate PV (Novatek) camera: record / photo onto its SD card, settings, battery & card status, SD browser. */
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+@Composable
+private fun PvControls(d: SmartDevice, cam: PvCamera, vm: SmartHomeViewModel, arabic: Boolean, onNotice: (CaptureNotice) -> Unit) {
+    val st by cam.state.collectAsState()
+    val paused by cam.streamPaused.collectAsState()
+    val scope = rememberCoroutineScope()
+    var sdOpen by remember(d.id) { mutableStateOf(false) }
+    var confirmFormat by remember(d.id) { mutableStateOf(false) }
+    val ready = d.isOnline && st.connected && !st.busy
+    if (sdOpen) PvSdCardDialog(cam, d.displayName(arabic), arabic, onDismiss = { sdOpen = false }, onNotice = onNotice)
+    Section(if (arabic) "كاميرا PV" else "PV camera", st.model ?: "Novatek") {
+        androidx.compose.foundation.layout.FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            FilledTonalButton(enabled = ready, onClick = { pvRun(scope, onNotice) { cam.setRecording(!st.recording) } }) {
+                Icon(if (st.recording) Icons.Rounded.Stop else Icons.Rounded.FiberManualRecord, null, Modifier.size(18.dp), tint = Color(0xFFE53935))
+                Spacer(Modifier.width(6.dp))
+                Text(if (st.recording) (if (arabic) "إيقاف " else "Stop ") + pvElapsed(st) else if (arabic) "تسجيل على البطاقة" else "Record to SD")
+            }
+            FilledTonalButton(enabled = ready && !st.recording, onClick = {
+                pvRun(scope, onNotice, if (arabic) "تم التقاط صورة على بطاقة الكاميرا" else "Photo taken on the camera's SD card") { cam.takePhoto() }
+            }) {
+                Icon(Icons.Rounded.PhotoCamera, null, Modifier.size(18.dp))
+                Spacer(Modifier.width(6.dp))
+                Text(if (arabic) "صورة" else "Photo")
+            }
+            FilledTonalButton(enabled = d.isOnline && st.connected, onClick = { sdOpen = true }) {
+                Icon(Icons.Rounded.SdCard, null, Modifier.size(18.dp))
+                Spacer(Modifier.width(6.dp))
+                Text(if (arabic) "بطاقة SD" else "SD card")
+            }
+        }
+        if (paused || st.busy) Text(
+            if (arabic) "يُرسَل الأمر للكاميرا… يتوقف البث المباشر لحظة ثم يعود." else "Sending to the camera… live view pauses for a moment, then reconnects.",
+            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary,
+        )
+        val s = st.settings
+        val caps = st.capabilities
+        androidx.compose.foundation.layout.FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            androidx.compose.material3.FilterChip(selected = s.micOn == true, enabled = ready, onClick = { pvRun(scope, onNotice) { cam.setMic(s.micOn != true) } },
+                label = { Text(if (arabic) "الميكروفون في التسجيل" else "Record audio") })
+            androidx.compose.material3.FilterChip(selected = s.datestampOn == true, enabled = ready, onClick = { pvRun(scope, onNotice) { cam.setDatestamp(s.datestampOn != true) } },
+                label = { Text(if (arabic) "ختم التاريخ" else "Date stamp") })
+            if (caps.motion) androidx.compose.material3.FilterChip(selected = s.motionOn == true, enabled = ready, onClick = { pvRun(scope, onNotice) { cam.setMotion(s.motionOn != true) } },
+                label = { Text(if (arabic) "كشف الحركة" else "Motion detection") })
+            if (caps.led) androidx.compose.material3.FilterChip(selected = st.ledOn == true, enabled = ready, onClick = { pvRun(scope, onNotice) { cam.setLed(st.ledOn != true) } },
+                label = { Text(if (arabic) "ضوء الحالة (LED)" else "Status LED") })
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text(if (arabic) "الدقة" else "Resolution", style = MaterialTheme.typography.labelMedium)
+            caps.resolutions.forEachIndexed { i, label ->
+                androidx.compose.material3.FilterChip(selected = s.resolution == i, enabled = ready && !st.recording,
+                    onClick = { pvRun(scope, onNotice) { cam.setResolution(i) } }, label = { Text(label) })
+            }
+        }
+        val fpsOptions = caps.fpsOptions(s.resolution)
+        if (fpsOptions.size > 1) Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text(if (arabic) "الإطارات" else "Frame rate", style = MaterialTheme.typography.labelMedium)
+            fpsOptions.forEachIndexed { i, label ->
+                androidx.compose.material3.FilterChip(selected = s.fps == i, enabled = ready && !st.recording,
+                    onClick = { pvRun(scope, onNotice) { cam.setFps(i) } }, label = { Text(label) })
+            }
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            androidx.compose.material3.TextButton(enabled = ready, onClick = {
+                pvRun(scope, onNotice, if (arabic) "تم ضبط ساعة الكاميرا" else "Camera clock set") { cam.syncTime() }
+            }) { Text(if (arabic) "مزامنة الوقت" else "Sync time") }
+            androidx.compose.material3.TextButton(enabled = ready && !st.recording, onClick = { confirmFormat = true }) {
+                Text(if (arabic) "تهيئة البطاقة" else "Format SD", color = MaterialTheme.colorScheme.error)
+            }
+        }
+        listOfNotNull(
+            (if (arabic) "الطراز: " else "Model: ") + (st.model ?: if (arabic) "غير معروف" else "unknown") + (st.family?.let { " · ${it.label}" } ?: ""),
+            st.firmware?.let { (if (arabic) "البرنامج الثابت: " else "Firmware: ") + it },
+            (if (arabic) "البطارية: " else "Battery: ") + when {
+                st.family == com.homecore.smarthome.integration.camera.pv.PvFamily.HISILICON && st.batteryPercent != null -> "${st.batteryPercent}%"
+                else -> pvBatteryLabel(st.batteryLevel, arabic)
+            } + if (st.charging == true && st.batteryLevel != 4) (if (arabic) " · قيد الشحن" else " · charging") else "",
+            (if (arabic) "بطاقة SD: " else "SD card: ") + when {
+                st.sdFull == true -> if (arabic) "ممتلئة" else "full"
+                st.sdPresent == false -> if (arabic) "غير موجودة" else "not inserted"
+                st.freeBytes != null && st.totalBytes != null && st.totalBytes!! > 0 ->
+                    (if (arabic) "متاح " else "") + formatBytesShort(st.freeBytes!!) + (if (arabic) " من " else " free of ") + formatBytesShort(st.totalBytes!!)
+                st.freeBytes != null -> formatBytesShort(st.freeBytes!!) + if (arabic) " متاح" else " free"
+                else -> if (arabic) "غير معروف" else "unknown"
+            },
+            (if (arabic) "التسجيل: " else "Recording: ") + if (st.recording) (if (arabic) "يعمل " else "on · ") + pvElapsed(st) else (if (arabic) "متوقف" else "off"),
+            if (!caps.events) (if (arabic) "الحالة تُحدَّث كل 15 ثانية" else "Status refreshes every 15 s")
+            else if (st.eventsConnected) (if (arabic) "إشعارات الكاميرا: متصلة" else "Camera notifications: connected")
+            else (if (arabic) "إشعارات الكاميرا (المنفذ 3333): غير متصلة" else "Camera notifications (port 3333): not connected"),
+            if (arabic) "البث المباشر RTSP بلا صوت؛ يمكن تسجيل الصوت على البطاقة. التحدث عبر الكاميرا غير مدعوم." else "Live view is RTSP video without sound; audio can be recorded to the card. No talk-back.",
+            if (!nativeVideoSupported) (if (arabic) "البث المباشر RTSP متاح على أندرويد؛ التحكم والبطاقة تعمل هنا." else "RTSP live view plays on Android; controls and the SD card work here.") else null,
+        ).forEach { Text(it, style = MaterialTheme.typography.bodySmall, color = if (st.sdFull == true && it.contains("SD")) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant) }
+    }
+    if (confirmFormat) {
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { confirmFormat = false },
+            title = { Text(if (arabic) "تهيئة بطاقة SD؟" else "Format the SD card?") },
+            text = { Text(if (arabic) "سيُحذف كل ما على بطاقة الكاميرا نهائياً." else "Everything on the camera's card will be erased for good.") },
+            confirmButton = {
+                androidx.compose.material3.TextButton(onClick = {
+                    confirmFormat = false
+                    pvRun(scope, onNotice, if (arabic) "تمت تهيئة البطاقة" else "SD card formatted") { cam.formatSd() }
+                }) { Text(if (arabic) "تهيئة" else "Format", color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = { androidx.compose.material3.TextButton(onClick = { confirmFormat = false }) { Text(if (arabic) "إلغاء" else "Cancel") } },
         )
     }
 }

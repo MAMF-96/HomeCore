@@ -16,7 +16,8 @@ enum class FoundCameraKind(val label: String, val priority: Int) {
     MJPEG("MJPEG", 4),
     SNAPSHOT("Snapshot", 3),
     RTSP("RTSP", 2),
-    PV("PV/LawMate", 1),
+    /** LawMate PV / Novatek (`cmd=3012` firmware string names a known model). Its own family, like V720. */
+    PV("PV/LawMate", 7),
     V720("V720", 6),
 }
 
@@ -33,15 +34,23 @@ data class FoundCamera(
     val path: String? = null,
 ) {
     val isV720: Boolean get() = kind == FoundCameraKind.V720
+    val isPv: Boolean get() = kind == FoundCameraKind.PV
 
     /** Address in the form [LanScanner.parseAddress] / `LocalHubRepository.pair()` understands. */
     val pairAddress: String
-        get() = if (isV720) LanScanner.address(IntegrationKind.V720, LanScanner.targetOf(host, port, null))
-        // RTSP-only cameras keep the integration's default (HTTP) port: the camera integration finds RTSP on 554 itself.
-        else LanScanner.address(IntegrationKind.CAMERA, LanScanner.targetOf(host, if (kind == FoundCameraKind.RTSP || kind == FoundCameraKind.PV) null else port, path))
+        get() = when {
+            isV720 -> LanScanner.address(IntegrationKind.V720, LanScanner.targetOf(host, port, null))
+            isPv -> LanScanner.address(IntegrationKind.PV_NOVATEK, LanScanner.targetOf(host, port, null))
+            // RTSP-only cameras keep the integration's default (HTTP) port: the camera integration finds RTSP on 554 itself.
+            else -> LanScanner.address(IntegrationKind.CAMERA, LanScanner.targetOf(host, if (kind == FoundCameraKind.RTSP) null else port, path))
+        }
 
     companion object {
-        fun idOf(kind: FoundCameraKind, host: String) = (if (kind == FoundCameraKind.V720) "v720://" else "camera://") + host
+        fun idOf(kind: FoundCameraKind, host: String) = when (kind) {
+            FoundCameraKind.V720 -> "v720://"
+            FoundCameraKind.PV -> "pv://"
+            else -> "camera://"
+        } + host
         fun of(kind: FoundCameraKind, host: String, port: Int, label: String, detail: String = kind.label, path: String? = null) =
             FoundCamera(idOf(kind, host), kind, host, port, label, detail, path)
     }
@@ -61,9 +70,13 @@ fun mergeFoundCameras(hits: List<FoundCamera>): List<FoundCamera> =
 
 private fun String.isGenericCameraLabel() = isBlank() || startsWith("ONVIF camera")
 
-/** True when [c] is already one of [integrations] (same host, same family: V720 vs. every other camera). */
+/** True when [c] is already one of [integrations] (same host, same family: V720, PV, or every other camera). */
 fun isAlreadyAdded(c: FoundCamera, integrations: List<IntegrationConfig>): Boolean = integrations.any {
-    it.host.equals(c.host, ignoreCase = true) && (if (c.isV720) it.kind == IntegrationKind.V720 else it.kind == IntegrationKind.CAMERA)
+    it.host.equals(c.host, ignoreCase = true) && it.kind == when {
+        c.isV720 -> IntegrationKind.V720
+        c.isPv -> IntegrationKind.PV_NOVATEK
+        else -> IntegrationKind.CAMERA
+    }
 }
 
 /** What the user should still be offered: not added as an integration and not dismissed. */

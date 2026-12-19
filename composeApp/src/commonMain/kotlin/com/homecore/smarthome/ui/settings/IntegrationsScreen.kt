@@ -72,6 +72,7 @@ fun IntegrationKind.color(): Color = when (this) {
     IntegrationKind.ESPHOME -> HomeColors.Mint
     IntegrationKind.CAMERA -> HomeColors.Coral
     IntegrationKind.V720 -> HomeColors.Coral
+    IntegrationKind.PV_NOVATEK -> HomeColors.Coral
 }
 
 private fun IntegrationKind.icon() = when (this) {
@@ -81,6 +82,7 @@ private fun IntegrationKind.icon() = when (this) {
     IntegrationKind.ESPHOME -> Icons.Rounded.Memory
     IntegrationKind.CAMERA -> Icons.Rounded.Videocam
     IntegrationKind.V720 -> Icons.Rounded.Videocam
+    IntegrationKind.PV_NOVATEK -> Icons.Rounded.Videocam
 }
 
 /** Manage the ecosystems the standalone Local Hub talks to: add, pause, remove — with live health. */
@@ -142,6 +144,7 @@ fun IntegrationsScreen(vm: SmartHomeViewModel, arabic: Boolean, onBack: () -> Un
                             Text(when {
                                 arabic && k == IntegrationKind.CAMERA -> "كاميرات Wi-Fi تدعم ONVIF أو RTSP أو MJPEG أو اللقطات"
                                 arabic && k == IntegrationKind.V720 -> "كاميرات A9 / Naxclow الصغيرة عبر نقطة الاتصال الخاصة بها (تجريبي)"
+                                arabic && k == IntegrationKind.PV_NOVATEK -> "كاميرات LawMate PV (تطبيق PV Cam Viewer، مثل كوب القهوة PV-CC10W) عبر شبكة Wi-Fi الخاصة بها"
                                 else -> k.blurb
                             }, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
@@ -227,6 +230,8 @@ private fun IntegrationDialog(initial: IntegrationConfig, arabic: Boolean, onSav
                             else "Enter the camera's IP. Auto tries ONVIF, then common MJPEG & snapshot paths, then RTSP. Username/password are the camera's own (ONVIF/RTSP) account."
                         IntegrationKind.V720 -> if (arabic) "اربط شبكة Wi-Fi لهذا الجهاز بنقطة اتصال الكاميرا (اسمها عادةً يبدأ بـ Nax_ أو بمعرّف الكاميرا، مثل Nax_22000C013F96)، ثم أضِفها. العنوان الافتراضي 192.168.169.1 والمنفذ 6123. ميزة تجريبية: الفيديو والاستماع والأشعة تحت الحمراء والقلب وإعادة التشغيل."
                             else "Connect this device's Wi-Fi to the camera hotspot (name usually starts with Nax_ or the camera ID, e.g. Nax_22000C013F96), then add. Default address 192.168.169.1, port 6123. Experimental: video, listen, IR, flip, reboot."
+                        IntegrationKind.PV_NOVATEK -> if (arabic) "اربط شبكة Wi-Fi لهذا الجهاز بشبكة الكاميرا (كلمة المرور الافتراضية 88888888)، ثم أضِفها. العنوان الافتراضي 192.168.1.254 والمنفذ 80، بلا اسم مستخدم أو كلمة مرور. يدعم البث المباشر والتسجيل والتصوير على بطاقة الكاميرا وتصفح البطاقة وتنزيل الملفات. يكتشف تلقائياً طرازات Novatek (33 طرازاً، منها PV-CC10W) وطرازات HiSilicon (PV-WT20W وPW-350 على 192.168.0.1). طرازات iCatch (مثل PV-1000AHD وPV-DY40UW وUHD-300W) والطرازات القديمة على 192.168.100.x تستخدم مكتبات مغلقة وغير مدعومة."
+                            else "Join this device's Wi-Fi to the camera's network (password 88888888 by default), then add. Default address 192.168.1.254, port 80, no username or password. Live view, record & photo onto the camera's SD card, SD browser and downloads. Detects Novatek models (33, incl. PV-CC10W) and HiSilicon models (PV-WT20W, PW-350 on 192.168.0.1) automatically. iCatch models (PV-1000AHD, PV-DY40UW, UHD-300W…) and the older 192.168.100.x P2P models use closed native SDKs and aren't supported."
                     },
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -237,7 +242,7 @@ private fun IntegrationDialog(initial: IntegrationConfig, arabic: Boolean, onSav
                     OutlinedTextField(port, { port = it.filter(Char::isDigit) }, label = { Text(if (arabic) "المنفذ" else "Port") }, singleLine = true,
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.weight(1f))
                 }
-                if (k != IntegrationKind.V720) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (k != IntegrationKind.V720 && k != IntegrationKind.PV_NOVATEK) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(user, { user = it }, label = { Text(if (arabic) "المستخدم (اختياري)" else "Username (optional)") }, singleLine = true, modifier = Modifier.weight(1f))
                     OutlinedTextField(pass, { pass = it }, label = { Text(if (arabic) "كلمة المرور" else "Password") }, singleLine = true,
                         visualTransformation = PasswordVisualTransformation(), modifier = Modifier.weight(1f))

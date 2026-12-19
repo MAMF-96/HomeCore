@@ -40,6 +40,8 @@ import com.homecore.smarthome.storage.SettingsPreferencesStorage
 import com.russhwolf.settings.PreferencesSettings
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.cio.CIO
+import io.ktor.client.request.get
+import com.homecore.smarthome.integration.camera.pv.NvtEventType
 import io.ktor.client.plugins.HttpTimeout
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -339,6 +341,163 @@ class LocalHubLiveTest {
                 println("✓ camera auto-scan: found ONVIF+V720 sims, excluded added ones, 1 notification")
                 hub.disconnect()
             } finally {
+                scope.cancel()
+                runCatching { prefs.removeNode(); prefs.flush() }
+            }
+        }
+    }
+
+    /** The sim's deterministic SD files (`fake_mov` in fake_lan.py). */
+    private fun fakeMov(seed: Int, n: Int): ByteArray {
+        val head = byteArrayOf(0, 0, 0, 0x14) + "ftypqt  ".encodeToByteArray() + byteArrayOf(0, 0, 2, 0) + "qt  ".encodeToByteArray()
+        return head + ByteArray(n) { i -> (((i * 31 + seed * 17) xor (i shr 3)) and 0xFF).toByte() }
+    }
+
+    /** LawMate PV cameras on the sim: Novatek (PV-CC10W coffee cup) :8085 + events :3333, HiSilicon (PV-WT20W) :8086. */
+    @Test
+    fun pvCamerasNovatekAndHisilicon() {
+        if (System.getenv("LOCAL_HUB_LIVE") != "1") return
+        runBlocking {
+            val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+            val http = HttpClient(CIO) { expectSuccess = false; install(HttpTimeout) { requestTimeoutMillis = 6_000 } }
+            val prefs = java.util.prefs.Preferences.userRoot().node("homecore-livetest-pv-${System.nanoTime()}")
+            val notices = java.util.concurrent.CopyOnWriteArrayList<com.homecore.smarthome.integration.camera.pv.PvNotice>()
+            val noticeJob = scope.launch { com.homecore.smarthome.integration.camera.pv.PvCameras.notices.collect { notices += it } }
+            try {
+                http.get("http://127.0.0.1:8085/sim/reset"); http.get("http://127.0.0.1:8086/sim/reset")
+                val storage = SettingsPreferencesStorage(PreferencesSettings(prefs))
+                val hub = LocalHubRepository(scope, DebugLogger(), storage, http) { println("NOTIFY $it") }
+                hub.connect()
+                suspend fun device(name: String) = withTimeout(20_000) { hub.devices.first { l -> l.any { it.name == name && it.isOnline } } }.first { it.name == name }
+
+                // ---------------- Novatek
+                hub.addIntegration(IntegrationConfig("", IntegrationKind.PV_NOVATEK, "Coffee Cup", "127.0.0.1", port = 8085, pvEventPort = 3333))
+                val cup = device("Coffee Cup")
+                assertEquals("PV-CC10W", cup.model)
+                assertEquals(CameraStreamKind.RTSP, cup.streamKind)
+                assertEquals("rtsp://127.0.0.1/xxxx.mov", cup.streamUrl)
+                assertEquals(false, cup.hasAudio)
+                val cam = assertNotNull(com.homecore.smarthome.integration.camera.pv.PvCameras.get(cup.id))
+                withTimeout(10_000) { cam.state.first { it.eventsConnected && it.totalBytes != null } }
+                assertEquals(com.homecore.smarthome.integration.camera.pv.PvFamily.NOVATEK, cam.state.value.family)
+                assertEquals(60, hub.devices.value.first { it.id == cup.id }.batteryPercent, "battery level 1 = medium")
+                println("✓ PV Novatek online: ${cam.state.value}")
+                val nvt = com.homecore.smarthome.integration.camera.pv.NovatekClient(http, "127.0.0.1", 8085)
+
+                val paused = java.util.concurrent.CopyOnWriteArrayList<Boolean>()
+                val pauseJob = scope.launch { cam.streamPaused.collect { paused += it } }
+                val started = async { withTimeout(10_000) { cam.events.first { it.type == NvtEventType.RECORD_STARTED } } }
+                kotlinx.coroutines.delay(100)
+                cam.setRecording(true)
+                started.await()
+                assertTrue(nvt.recording(), "2024 = 2 while recording")
+                assertEquals(2L, nvt.cmd(2024).value)
+                assertTrue(cam.state.value.recording)
+                withTimeout(5_000) { cam.streamPaused.first { !it } }
+                assertTrue(paused.contains(true), "RTSP paused around the record command: $paused")
+                pauseJob.cancel()
+                assertTrue(notices.any { it.event.type == NvtEventType.RECORD_STARTED && it.fromApp }, "own command is marked fromApp")
+                kotlinx.coroutines.delay(1_200)
+                val stopped = async { withTimeout(10_000) { cam.events.first { it.type == NvtEventType.RECORD_STOPPED } } }
+                kotlinx.coroutines.delay(100)
+                cam.setRecording(false)
+                stopped.await()
+                assertTrue(!nvt.recording() && !cam.state.value.recording)
+                println("✓ PV record start/stop with :3333 events")
+
+                // Button on the cup (no app command) → a notice the app shows.
+                kotlinx.coroutines.delay(5_200)
+                http.get("http://127.0.0.1:8085/sim/button")
+                withTimeout(10_000) { cam.state.first { it.recording } }
+                assertTrue(withTimeout(5_000) { while (notices.none { it.event.type == NvtEventType.RECORD_STARTED && !it.fromApp }) kotlinx.coroutines.delay(50); true })
+                assertEquals("Coffee Cup: recording started on the camera", com.homecore.smarthome.ui.camera.pvNoticeText(notices.last { it.event.type == NvtEventType.RECORD_STARTED }, false)?.first)
+                http.get("http://127.0.0.1:8085/sim/button")
+                withTimeout(10_000) { cam.state.first { !it.recording } }
+                println("✓ PV device-button events")
+
+                cam.takePhoto()
+                cam.setMic(false)
+                assertEquals(false, cam.state.value.settings.micOn)
+                assertEquals(1, nvt.settings()[2007], "mic off = par 1 on the wire")
+                cam.setResolution(1)
+                assertEquals(1, cam.state.value.settings.resolution)
+                cam.setDatestamp(false); cam.setMotion(true)
+                assertEquals(false, cam.state.value.settings.datestampOn); assertEquals(true, cam.state.value.settings.motionOn)
+
+                // Listing while recording: the integration stops recording, lists, restarts.
+                cam.setRecording(true)
+                val files = cam.listFiles()
+                assertTrue(nvt.recording(), "recording resumed after listing")
+                cam.setRecording(false)
+                println("✓ PV files: ${files.map { "${it.name}(${it.size}${if (it.locked) ",locked" else ""})" }}")
+                assertTrue(files.size >= 6, "3 seeded + recordings + photo")
+                assertEquals(files.sortedByDescending { it.time }.map { it.time }, files.map { it.time }, "newest first")
+                assertTrue(files.any { it.isPhoto && it.name != "2025_0101_121500_003.JPG" }, "photo taken onto the card")
+                val mov = files.first { it.name == "2025_0101_120000_001.MOV" }
+                val done = withTimeout(15_000) { cam.download(mov).toList().last() } as com.homecore.smarthome.integration.camera.pv.PvTransfer.Done
+                val bytes = done.readBytes().also { done.temp.delete() }
+                assertContentEquals(fakeMov(1, 24000), bytes)
+                assertNotNull(cam.thumbnail(mov), "4001 thumbnail")
+                cam.deleteFile(mov)
+                assertTrue(cam.listFiles().none { it.path == mov.path })
+                val locked = files.first { it.locked }
+                assertTrue(runCatching { cam.deleteFile(locked) }.isFailure, "locked file refused")
+                println("✓ PV download ${bytes.size} B matches, delete ok, locked refused")
+
+                // ---------------- HiSilicon
+                hub.addIntegration(IntegrationConfig("", IntegrationKind.PV_NOVATEK, "Hisi Cam", "127.0.0.1", port = 8086))
+                val hd = device("Hisi Cam")
+                assertEquals("PV-WT20W", hd.model)
+                assertEquals("rtsp://127.0.0.1:554/livestream/1", hd.streamUrl)
+                val hc = assertNotNull(com.homecore.smarthome.integration.camera.pv.PvCameras.get(hd.id))
+                withTimeout(10_000) { hc.state.first { it.batteryPercent != null && it.totalBytes != null } }
+                val hs = hc.state.value
+                assertEquals(com.homecore.smarthome.integration.camera.pv.PvFamily.HISILICON, hs.family)
+                assertEquals(76, hs.batteryPercent); assertEquals(30000L * 1024 * 1024, hs.totalBytes)
+                assertEquals(true, hs.settings.micOn); assertEquals(0, hs.settings.resolution); assertEquals(true, hs.ledOn)
+                assertTrue(!hs.capabilities.motion && hs.capabilities.led)
+                val hisi = com.homecore.smarthome.integration.camera.pv.HisiClient(http, "127.0.0.1", 8086)
+                hc.setRecording(true); assertTrue(hisi.recording())
+                hc.setRecording(false); assertTrue(!hisi.recording())
+                hc.takePhoto()
+                hc.setLed(false); assertEquals(false, hisi.led())
+                hc.setFps(1); assertEquals("1080P25", hisi.mediaMode())
+                val hf = hc.listFiles()
+                println("✓ PV HiSilicon files: ${hf.map { it.path }}")
+                assertTrue(hf.size >= 5)
+                val mp4 = hf.first { it.path == "sd/VIDEO/2025_0102_090000.MP4" }
+                val hdone = withTimeout(15_000) { hc.download(mp4).toList().last() } as com.homecore.smarthome.integration.camera.pv.PvTransfer.Done
+                assertContentEquals(fakeMov(7, 26000), hdone.readBytes().also { hdone.temp.delete() })
+                assertNotNull(hc.thumbnail(mp4), ".THM thumbnail")
+                assertTrue(runCatching { hc.deleteFile(hf.first { it.locked }) }.isFailure)
+                hc.deleteFile(mp4)
+                assertTrue(hc.listFiles().none { it.path == mp4.path })
+                println("✓ PV HiSilicon record/photo/settings/download/delete")
+
+                // ---------------- Scanner finds both families; pairing creates a PV integration.
+                hub.removeIntegration(hub.integrations.value.first { it.config.name == "Hisi Cam" }.config.id)
+                for ((port, model) in listOf(8085 to "PV-CC10W", 8086 to "PV-WT20W")) {
+                    val detector = com.homecore.smarthome.discovery.LanCameraDetector(
+                        http,
+                        com.homecore.smarthome.discovery.CameraProbeOptions(scanSubnets = false, extraHosts = listOf("127.0.0.1"), httpPorts = emptyList(),
+                            v720Gateway = null, onvif = false, pvPort = port, pvGateways = emptyList()),
+                        localIp = { null },
+                    )
+                    val hits = withTimeout(20_000) { detector.detect().toList() }.filter { it.isPv }
+                    println("  scan :$port → $hits")
+                    assertEquals(1, hits.size)
+                    assertEquals(model, hits.first().label)
+                    assertEquals("pv://127.0.0.1", hits.first().id)
+                    if (port == 8086) {
+                        val paired = hub.pair(DiscoveredDevice("p", "PV · $model", DeviceType.CAMERA, Protocol.WIFI, hits.first().pairAddress, -50), RoomId.ALL).getOrThrow()
+                        assertEquals(model, paired.model)
+                        assertTrue(hub.integrations.value.any { it.config.kind == IntegrationKind.PV_NOVATEK && it.config.port == 8086 })
+                    }
+                }
+                println("✓ PV scanner found Novatek + HiSilicon sims, pair() created a PV integration")
+                hub.disconnect()
+            } finally {
+                noticeJob.cancel()
                 scope.cancel()
                 runCatching { prefs.removeNode(); prefs.flush() }
             }

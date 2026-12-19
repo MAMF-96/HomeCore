@@ -9,6 +9,7 @@ import com.homecore.smarthome.integration.LanScanner
 import com.homecore.smarthome.integration.camera.CameraIntegration
 import com.homecore.smarthome.integration.camera.runCatchingCancellable
 import com.homecore.smarthome.integration.camera.v720.V720Integration
+import com.homecore.smarthome.integration.camera.pv.PvIntegration
 import com.homecore.smarthome.integration.http.EspHomeIntegration
 import com.homecore.smarthome.integration.http.ShellyIntegration
 import com.homecore.smarthome.integration.http.TasmotaHttpIntegration
@@ -155,6 +156,7 @@ class LocalHubRepository(
         IntegrationKind.ESPHOME -> EspHomeIntegration(c, logger, http)
         IntegrationKind.CAMERA -> CameraIntegration(c, logger, http)
         IntegrationKind.V720 -> V720Integration(c, logger)
+        IntegrationKind.PV_NOVATEK -> PvIntegration(c, logger, http)
     }
 
     private fun startIntegration(c: IntegrationConfig, hs: CoroutineScope) {

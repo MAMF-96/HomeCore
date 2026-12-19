@@ -1,5 +1,8 @@
 package com.homecore.smarthome.ui.camera
 
+import android.content.Context
+import android.os.Handler
+import android.os.Looper
 import android.view.ViewGroup
 import androidx.annotation.OptIn
 import androidx.compose.foundation.layout.Box
@@ -36,27 +39,60 @@ import kotlinx.coroutines.delay
 
 actual val nativeVideoSupported: Boolean = true
 
-/** ExoPlayer (media3) RTSP/HLS player. RTSP is forced over TCP: far more reliable through Wi-Fi/NAT than UDP. */
+/**
+ * One ExoPlayer (= one RTSP session) per URL, shared by every view that shows it. Many cameras (Novatek PV cameras in
+ * particular) accept a single RTSP client: a second player for the fullscreen dialog hung in "loading" while the inline
+ * one still held the session. Views attach to the shared player instead; the player is released [RELEASE_GRACE_MS]
+ * after its last view goes away, so handing over inline → fullscreen → inline never reconnects. Main thread only.
+ */
+@OptIn(UnstableApi::class)
+private object SharedPlayers {
+    private const val RELEASE_GRACE_MS = 2_000L
+    private class Entry(val player: ExoPlayer) { var refs = 0; var pendingRelease: Runnable? = null }
+    private val entries = HashMap<String, Entry>()
+    private val main = Handler(Looper.getMainLooper())
+
+    fun acquire(context: Context, url: String): ExoPlayer {
+        val e = entries.getOrPut(url) { Entry(build(context.applicationContext, url)) }
+        e.pendingRelease?.let { main.removeCallbacks(it) }; e.pendingRelease = null
+        e.refs++
+        return e.player
+    }
+
+    fun release(url: String, player: ExoPlayer) {
+        val e = entries[url]?.takeIf { it.player === player } ?: run { player.release(); return }
+        e.refs--
+        if (e.refs > 0) return
+        val r = Runnable { if (e.refs <= 0 && entries[url] === e) { entries.remove(url); e.player.release() } }
+        e.pendingRelease = r
+        main.postDelayed(r, RELEASE_GRACE_MS)
+    }
+
+    private fun build(context: Context, url: String) = ExoPlayer.Builder(context).build().apply {
+        val item = MediaItem.fromUri(url)
+        if (url.startsWith("rtsp://", ignoreCase = true)) {
+            // RTSP over TCP: far more reliable through Wi-Fi/NAT than UDP.
+            setMediaSource(RtspMediaSource.Factory().setForceUseRtpTcp(true).setTimeoutMs(8_000).createMediaSource(item))
+        } else {
+            setMediaItem(item)
+        }
+        playWhenReady = true
+        prepare()
+    }
+}
+
 @OptIn(UnstableApi::class)
 @Composable
-actual fun NativeVideoPlayer(url: String, muted: Boolean, modifier: Modifier, fallbackSnapshotUrl: String?) {
+actual fun NativeVideoPlayer(url: String, muted: Boolean, modifier: Modifier, fallbackSnapshotUrl: String?, paused: Boolean) {
     val context = LocalContext.current
     var error by remember(url) { mutableStateOf<String?>(null) }
     var buffering by remember(url) { mutableStateOf(true) }
     var attempt by remember(url) { mutableIntStateOf(0) }
-    val player = remember(url) {
-        ExoPlayer.Builder(context).build().apply {
-            val item = MediaItem.fromUri(url)
-            if (url.startsWith("rtsp://", ignoreCase = true)) {
-                setMediaSource(RtspMediaSource.Factory().setForceUseRtpTcp(true).setTimeoutMs(8_000).createMediaSource(item))
-            } else {
-                setMediaItem(item)
-            }
-            playWhenReady = true
-            prepare()
-        }
-    }
-    DisposableEffect(player) {
+    var player by remember(url) { mutableStateOf<ExoPlayer?>(null) }
+    DisposableEffect(url) {
+        val p = SharedPlayers.acquire(context, url)
+        player = p
+        buffering = p.playbackState != Player.STATE_READY
         val listener = object : Player.Listener {
             override fun onPlayerError(e: PlaybackException) { error = e.errorCodeName.removePrefix("ERROR_CODE_").replace('_', ' ').lowercase() }
             override fun onPlaybackStateChanged(state: Int) {
@@ -64,43 +100,52 @@ actual fun NativeVideoPlayer(url: String, muted: Boolean, modifier: Modifier, fa
                 if (state == Player.STATE_READY) error = null
             }
         }
-        player.addListener(listener)
-        onDispose { player.removeListener(listener); player.release() }
+        p.addListener(listener)
+        onDispose { p.removeListener(listener); player = null; SharedPlayers.release(url, p) }
     }
+    val p = player
     // Background / screen off: stop pulling video (and playing camera audio); resume when visible again.
     val lifecycle = LocalLifecycleOwner.current.lifecycle
-    DisposableEffect(player, lifecycle) {
+    DisposableEffect(p, lifecycle) {
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
-                Lifecycle.Event.ON_STOP -> player.pause()
-                Lifecycle.Event.ON_START -> player.play()
+                Lifecycle.Event.ON_STOP -> p?.pause()
+                Lifecycle.Event.ON_START -> p?.play()
                 else -> Unit
             }
         }
         lifecycle.addObserver(observer)
         onDispose { lifecycle.removeObserver(observer) }
     }
-    LaunchedEffect(player, muted) { player.volume = if (muted) 0f else 1f }
+    LaunchedEffect(p, muted) { p?.volume = if (muted) 0f else 1f }
+    // The camera asked for its RTSP session to be closed (mode change, record / photo command): stop, then reconnect.
+    LaunchedEffect(p, paused) {
+        val pl = p ?: return@LaunchedEffect
+        if (paused) { pl.stop(); error = null }
+        else if (pl.playbackState == Player.STATE_IDLE) { pl.prepare(); pl.play() }
+    }
     // Auto-retry after network hiccups (camera rebooted, Wi-Fi roam…).
-    LaunchedEffect(player, error, attempt) {
-        if (error != null) { delay(5_000); player.prepare(); attempt++ }
+    LaunchedEffect(p, error, attempt, paused) {
+        if (p != null && error != null && !paused) { delay(5_000); p.prepare(); attempt++ }
     }
     Box(modifier, contentAlignment = Alignment.Center) {
-        AndroidView(
+        if (p != null) AndroidView(
             factory = { ctx ->
                 PlayerView(ctx).apply {
                     layoutParams = ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
                     useController = false
                     resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
                     setShutterBackgroundColor(android.graphics.Color.BLACK)
-                    this.player = player
+                    this.player = p
                 }
             },
-            update = { it.player = player },
+            update = { it.player = p },
+            onRelease = { it.player = null },
             modifier = Modifier.fillMaxSize(),
         )
         if (error != null && fallbackSnapshotUrl != null) SnapshotView(fallbackSnapshotUrl, 1_000, Modifier.fillMaxSize())
         when {
+            paused -> CircularProgressIndicator(color = Color.White.copy(alpha = 0.6f), strokeWidth = 2.dp)
             error != null -> Text(
                 "RTSP: $error", color = Color.White,
                 modifier = Modifier.align(Alignment.BottomCenter).padding(8.dp),

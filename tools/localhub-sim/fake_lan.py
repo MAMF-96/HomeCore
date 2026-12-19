@@ -1,5 +1,6 @@
 """Simulated LAN: Zigbee2MQTT bridge, HA-discovery plug, Tasmota (MQTT), Shelly Gen2, Tasmota HTTP, ESPHome web_server,
-and an ONVIF / MJPEG / snapshot IP camera on :8084 (user admin / password cam123 for ONVIF WS-Security)."""
+and an ONVIF / MJPEG / snapshot IP camera on :8084 (user admin / password cam123 for ONVIF WS-Security),
+a V720 camera on :6123, and LawMate PV cameras: Novatek on :8085 (events on TCP :3333) and HiSilicon on :8086."""
 import json, threading, time, sys, io, base64, hashlib, re, datetime, os
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs
@@ -412,5 +413,200 @@ def v720_server():
         cl, addr = srv.accept()
         threading.Thread(target=v720_client, args=(cl, addr), daemon=True).start()
 threading.Thread(target=v720_server, daemon=True).start()
+
+# ---- LawMate PV cameras (PV Cam Viewer). Novatek on :8085 (+ events TCP :3333), HiSilicon on :8086. Loopback only.
+NVT_HOST = os.environ.get("PV_SIM_HOST", "127.0.0.1")
+NVT_PORT, NVT_EVENT_PORT = int(os.environ.get("NVT_SIM_PORT", "8085")), int(os.environ.get("NVT_EVENT_PORT", "3333"))
+HISI_PORT = int(os.environ.get("HISI_SIM_PORT", "8086"))
+
+def fake_mov(seed, n=24000):
+    """Small deterministic 'MOV' (ftyp header + pseudo-random payload) so downloads can be compared byte for byte."""
+    head = b"\x00\x00\x00\x14ftypqt  \x00\x00\x02\x00qt  "
+    body = bytes(((i * 31 + seed * 17) ^ (i >> 3)) & 0xFF for i in range(n))
+    return head + body
+
+nvt_lock = threading.Lock()
+def nvt_seed():
+    return {"recording": False, "rec_start": 0.0, "mode": 1, "settings": {2002: 0, 2006: 0, 2007: 0, 2008: 0, 2019: 0, 2020: 1, 3029: 0, 3031: 1, 3033: 1, 3034: 0},
+           "date": None, "time": None, "battery": 1, "seq": 3,
+           "files": {  # FPATH -> [bytes, time, attr]
+               "A:\\CARDV\\MOVIE\\2025_0101_120000_001.MOV": [fake_mov(1), "2025/01/01 12:00:00", 32],
+               "A:\\CARDV\\MOVIE\\2025_0101_121000_002.MOV": [fake_mov(2, 30000), "2025/01/01 12:10:00", 33],
+               "A:\\CARDV\\PHOTO\\2025_0101_121500_003.JPG": [TINY_JPEG, "2025/01/01 12:15:00", 32],
+           }}
+nvt = nvt_seed()
+nvt_listeners = []
+
+def nvt_push(code):
+    msg = ('<?xml version="1.0" encoding="UTF-8" ?>\n<Function>\n<Cmd>3020</Cmd>\n<Status>%d</Status>\n</Function>\n' % code).encode()
+    for sk in list(nvt_listeners):
+        try: sk.sendall(msg)
+        except OSError:
+            try: nvt_listeners.remove(sk)
+            except ValueError: pass
+    print("NVT event ->", code, "to", len(nvt_listeners), flush=True)
+
+def nvt_new_file(folder, ext, data):
+    nvt["seq"] += 1
+    t = time.localtime()
+    name = time.strftime("%Y_%m%d_%H%M%S", t) + "_%03d.%s" % (nvt["seq"], ext)
+    nvt["files"]["A:\\CARDV\\%s\\%s" % (folder, name)] = [data, time.strftime("%Y/%m/%d %H:%M:%S", t), 32]
+
+def nvt_set_recording(on, push=True):
+    if on and not nvt["recording"]:
+        nvt["recording"], nvt["rec_start"] = True, time.time()
+        if push: nvt_push(1)
+    elif not on and nvt["recording"]:
+        nvt["recording"] = False
+        nvt_new_file("MOVIE", "MOV", fake_mov(nvt["seq"] + 10, 20000))
+        if push: nvt_push(2)
+
+class NovatekCam(BaseHTTPRequestHandler):
+    def log_message(self, *a): pass
+    def send(self, code, ctype, b):
+        self.send_response(code); self.send_header("Content-Type", ctype); self.send_header("Content-Length", str(len(b))); self.end_headers(); self.wfile.write(b)
+    def xml(self, cmd, status=0, value=None, string=None):
+        x = '<?xml version="1.0" encoding="UTF-8" ?>\n<Function>\n<Cmd>%d</Cmd>\n<Status>%d</Status>\n' % (cmd, status)
+        if value is not None: x += "<Value>%d</Value>\n" % value
+        if string is not None: x += "<String>%s</String>\n" % string
+        self.send(200, "text/xml", (x + "</Function>\n").encode())
+    def do_GET(self):
+        u = urlparse(self.path); q = parse_qs(u.query)
+        if u.path == "/sim/reset":  # tests start from the seeded card
+            with nvt_lock: nvt.clear(); nvt.update(nvt_seed())
+            return self.send(200, "text/plain", b"ok")
+        if u.path == "/sim/button":  # someone pressed the cup's button
+            with nvt_lock: nvt_set_recording(not nvt["recording"])
+            return self.send(200, "text/plain", b"ok")
+        if u.path != "/" and q.get("custom") == ["1"] and q.get("cmd") == ["4001"]:  # thumbnail
+            fp = "A:" + u.path.replace("/", "\\")
+            return self.send(200, "image/jpeg", TINY_JPEG) if fp in nvt["files"] else self.send(404, "text/plain", b"")
+        if u.path.startswith("/CARDV/"):
+            fp = "A:" + u.path.replace("/", "\\")
+            f = nvt["files"].get(fp)
+            return self.send(200, "application/octet-stream", f[0]) if f else self.send(404, "text/plain", b"not found")
+        if u.path != "/" or q.get("custom") != ["1"] or "cmd" not in q:
+            return self.send(404, "text/plain", b"")
+        cmd = int(q["cmd"][0]); par = int(q["par"][0]) if "par" in q else None; st = q.get("str", [None])[0]
+        print("NVT <-", cmd, par, st, flush=True)
+        with nvt_lock:
+            S = nvt["settings"]
+            if cmd == 3012: return self.xml(cmd, string="PV-CC10W_V1.0_20250101")
+            if cmd == 3016: return self.xml(cmd)
+            if cmd == 3019: return self.xml(cmd, value=nvt["battery"])
+            if cmd == 3017: return self.xml(cmd, value=7_500_000_000 - sum(len(f[0]) for f in nvt["files"].values()))
+            if cmd == 3028: return self.xml(cmd, value=31_000_000_000)
+            if cmd == 2009: return self.xml(cmd, value=1)
+            if cmd == 2024: return self.xml(cmd, value=2 if nvt["recording"] else 0)
+            if cmd == 2016: return self.xml(cmd, value=int(time.time() - nvt["rec_start"]) if nvt["recording"] else 0)
+            if cmd == 2001:
+                if par == 1 and nvt["mode"] != 1: return self.xml(cmd, -1)
+                nvt_set_recording(par == 1); return self.xml(cmd)
+            if cmd == 3001: nvt["mode"] = par; return self.xml(cmd)
+            if cmd == 1001:
+                if nvt["mode"] != 0: return self.xml(cmd, -1)
+                nvt_new_file("PHOTO", "JPG", jpeg(nvt["seq"])); return self.xml(cmd)
+            if cmd in (2002, 2006, 2007, 2008, 2019, 2020, 3029, 3031, 3033, 3034):
+                if nvt["recording"] and cmd in (2002, 2019): return self.xml(cmd, -1)
+                S[cmd] = par; return self.xml(cmd)
+            if cmd == 3014:
+                body = '<?xml version="1.0" encoding="UTF-8" ?>\n<Function>\n<Cmd>3014</Cmd>\n<Status>0</Status>\n' + "".join(
+                    "<Cmd>%d</Cmd>\n<Status>%d</Status>\n" % (k, v) for k, v in S.items()) + "</Function>\n"
+                return self.send(200, "text/xml", body.encode())
+            if cmd == 3005: nvt["date"] = st; return self.xml(cmd)
+            if cmd == 3006: nvt["time"] = st; return self.xml(cmd)
+            if cmd == 3010: nvt["files"].clear(); return self.xml(cmd)
+            if cmd == 3015:
+                if nvt["recording"]: return self.xml(cmd, -256)  # firmware does not list while recording
+                files = "".join("<File>\n<NAME>%s</NAME>\n<FPATH>%s</FPATH>\n<SIZE>%d</SIZE>\n<TIMECODE>0</TIMECODE>\n<TIME>%s</TIME>\n<ATTR>%d</ATTR>\n</File>\n"
+                                % (fp.split("\\")[-1], fp, len(f[0]), f[1], f[2]) for fp, f in nvt["files"].items())
+                return self.send(200, "text/xml", ('<?xml version="1.0" encoding="UTF-8" ?>\n<LIST>\n<ALLFile>\n' + files + "</ALLFile>\n</LIST>\n").encode())
+            if cmd == 4003:
+                if st in nvt["files"] and not nvt["files"][st][2] & 1: del nvt["files"][st]; return self.xml(cmd)
+                return self.xml(cmd, -1)
+        return self.xml(cmd, -256)
+
+def nvt_events():
+    srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM); srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    try:
+        srv.bind((NVT_HOST, NVT_EVENT_PORT)); srv.listen(8)
+    except OSError as e:
+        print("nvt event sim disabled:", e, flush=True); return
+    while True:
+        cl, _ = srv.accept(); nvt_listeners.append(cl); print("NVT event client", len(nvt_listeners), flush=True)
+
+# HiSilicon "hisnet" CGI camera (PV-WT20W).
+def hisi_seed():
+    return {"recording": False, "rec_start": 0.0, "audio": 1, "osd": 1, "led": 1, "mediamode": "1080P30", "time": None, "clients": set(),
+            "files": {"sd/VIDEO/2025_0102_090000.MP4": [fake_mov(7, 26000), "2025/01/02 09:00:00", "0"],
+                      "sd/VIDEO/2025_0102_091000.MP4": [fake_mov(8, 18000), "2025/01/02 09:10:00", "1"],
+                      "sd/PHOTO/2025_0102_091500.JPG": [TINY_JPEG, "2025/01/02 09:15:00", "0"]}, "seq": 0}
+
+hisi = hisi_seed()
+
+class HisiCam(BaseHTTPRequestHandler):
+    def log_message(self, *a): pass
+    def send(self, code, b, ctype="text/plain"):
+        self.send_response(code); self.send_header("Content-Type", ctype); self.send_header("Content-Length", str(len(b))); self.end_headers(); self.wfile.write(b)
+    def vars(self, **kv): self.send(200, "".join('var %s="%s";\r\n' % (k, v) for k, v in kv.items()).encode())
+    def ok(self): self.send(200, b"Success")
+    def fail(self, code=-222): self.send(200, ('var SvrFuncResult="%d";\r\n' % code).encode())
+    def do_GET(self):
+        u = urlparse(self.path); raw = u.query
+        q = {}
+        for part in raw.split("&"):
+            if part.startswith("-") and "=" in part: k, v = part[1:].split("=", 1); q[k] = v
+        if u.path == "/sim/reset": hisi.clear(); hisi.update(hisi_seed()); return self.send(200, b"ok")
+        if not u.path.startswith("/cgi-bin/hisnet/"):
+            p = u.path.lstrip("/")
+            if p.endswith(".THM") and any(f.rsplit(".", 1)[0] == p[:-4] for f in hisi["files"]): return self.send(200, TINY_JPEG, "image/jpeg")
+            f = hisi["files"].get(p)
+            return self.send(200, f[0], "application/octet-stream") if f else self.send(404, b"not found")
+        cgi = u.path.rsplit("/", 1)[1]
+        print("HISI <-", cgi, q, flush=True)
+        h = hisi
+        if cgi == "getdeviceattr.cgi": return self.vars(model="PV-WT20W", type="DV", softversion="PV-WT20W_V2.1.0")
+        if cgi == "client.cgi": (h["clients"].add if q.get("operation") == "register" else h["clients"].discard)(q.get("ip")); return self.ok()
+        if cgi == "getbatterycapacity.cgi": return self.vars(capacity=76, charge=0, ac=0)
+        if cgi == "getsdstatus.cgi": return self.vars(sdstatus=1, sdfreespace=12000, sdtotalspace=30000)
+        if cgi == "getworkstate.cgi": return self.vars(workmode="NORM_REC", running="true" if h["recording"] else "false")
+        if cgi == "getrectime.cgi": return self.vars(rectime=int(time.time() - h["rec_start"]) if h["recording"] else 0)
+        if cgi == "workmodecmd.cgi":
+            if q.get("cmd") == "trigger":
+                h["seq"] += 1; h["files"]["sd/PHOTO/2025_0102_1000%02d.JPG" % h["seq"]] = [jpeg(h["seq"]), time.strftime("%Y/%m/%d %H:%M:%S"), "0"]; return self.ok()
+            if q.get("cmd") == "start": h["recording"], h["rec_start"] = True, time.time(); return self.ok()
+            if q.get("cmd") == "stop":
+                if h["recording"]:
+                    h["seq"] += 1; h["files"]["sd/VIDEO/2025_0102_1100%02d.MP4" % h["seq"]] = [fake_mov(40 + h["seq"], 15000), time.strftime("%Y/%m/%d %H:%M:%S"), "0"]
+                h["recording"] = False; return self.ok()
+        if cgi == "getcommparam.cgi" and q.get("type") == "AUDIO": return self.vars(value=h["audio"])
+        if cgi == "setcommparam.cgi" and q.get("type") == "AUDIO": h["audio"] = int(q["value"]); return self.ok()
+        if cgi == "getcamparam.cgi" and q.get("type") == "MEDIAMODE": return self.vars(value=h["mediamode"])
+        if cgi == "getcamparam.cgi" and q.get("type") == "OSD": return self.vars(value=h["osd"])
+        if cgi == "setcamparam.cgi" and q.get("type") == "MEDIAMODE": h["mediamode"] = q["value"]; return self.ok()
+        if cgi == "setcamparam.cgi" and q.get("type") == "OSD": h["osd"] = int(q["value"]); return self.ok()
+        if cgi == "getled.cgi": return self.vars(ledCtrol=h["led"])
+        if cgi == "setled.cgi": h["led"] = int(q["value"]); return self.ok()
+        if cgi == "setsystime.cgi": h["time"] = q.get("time"); return self.ok()
+        if cgi == "sdcommand.cgi": h["files"].clear(); return self.ok()
+        if cgi == "getdirfilecount.cgi": return self.vars(count=sum(1 for f in h["files"] if f.split("/")[1] == q.get("dir")))
+        if cgi == "getdirfilelist.cgi":
+            names = [f for f in h["files"] if f.split("/")[1] == q.get("dir")]
+            return self.send(200, (";".join(names) + ";").encode())
+        if cgi == "getfileinfo.cgi":
+            f = h["files"].get(q.get("name"))
+            return self.vars(create=f[1], size=len(f[0]), u8Flag=f[2]) if f else self.fail()
+        if cgi == "deletefile.cgi":
+            f = h["files"].get(q.get("name"))
+            if f and f[2] != "1": del h["files"][q["name"]]; return self.ok()
+            return self.fail()
+        self.fail(-1)
+
+for port, handler in ((NVT_PORT, NovatekCam), (HISI_PORT, HisiCam)):
+    try:
+        threading.Thread(target=ThreadingHTTPServer((NVT_HOST, port), handler).serve_forever, daemon=True).start()
+    except OSError as e:
+        print("pv sim on", port, "disabled:", e, flush=True)
+threading.Thread(target=nvt_events, daemon=True).start()
 print("http sims ready", flush=True)
 while True: time.sleep(3600)

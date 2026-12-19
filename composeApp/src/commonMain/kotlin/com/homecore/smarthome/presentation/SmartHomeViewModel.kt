@@ -111,6 +111,11 @@ class SmartHomeViewModel(private val c: AppContainer) : ViewModel() {
     init {
         viewModelScope.launch { c.notifications.collect { _messages.send(UiMessage("🔔 $it")) } }
         viewModelScope.launch {
+            com.homecore.smarthome.integration.camera.pv.PvCameras.notices.collect { n ->
+                com.homecore.smarthome.ui.camera.pvNoticeText(n, isArabic)?.let { (text, err) -> _messages.send(UiMessage("🔔 $text", err)) }
+            }
+        }
+        viewModelScope.launch {
             DeepLinkRouter.intents.collect { intent ->
                 DeepLinkRouter.consumed()
                 handleAssistantIntent(intent)
