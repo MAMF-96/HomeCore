@@ -43,7 +43,8 @@ class SettingsPreferencesStorage(
     private val json = Json { ignoreUnknownKeys = true }
 
     private val devMode = MutableStateFlow(settings.getBoolean(KEY_DEV_MODE, false))
-    private val mockMode = MutableStateFlow(settings.getBoolean(KEY_MOCK_MODE, true))
+    // Off unless the user turns it on (Developer Mode → Mock Mode, or "Try the demo" on the welcome card).
+    private val mockMode = MutableStateFlow(settings.getBoolean(KEY_MOCK_MODE, false))
     private val latency = MutableStateFlow(settings.getLong(KEY_LATENCY, 250L))
     private val simErrors = MutableStateFlow(settings.getBoolean(KEY_SIM_ERRORS, false))
     private val lang = MutableStateFlow(settings.getString(KEY_LANG, "en"))
@@ -51,7 +52,10 @@ class SettingsPreferencesStorage(
     private val hub = MutableStateFlow(
         settings.getStringOrNull(KEY_HUB)
             ?.let { runCatching { json.decodeFromString<HubConfig>(it) }.getOrNull() }
-            ?: HubConfig(backend = com.homecore.smarthome.model.BackendType.LOCAL_HUB) // first run: standalone hub
+            ?: HubConfig( // first run: standalone hub where the platform can open LAN sockets, else Home Assistant
+            backend = if (com.homecore.smarthome.integration.net.platformSupportsLocalHub) com.homecore.smarthome.model.BackendType.LOCAL_HUB
+            else com.homecore.smarthome.model.BackendType.HOME_ASSISTANT,
+        )
     )
     private val assistants = MutableStateFlow(
         settings.getString(KEY_ASSISTANTS, "").split(',').filter { it.isNotBlank() }.toSet()

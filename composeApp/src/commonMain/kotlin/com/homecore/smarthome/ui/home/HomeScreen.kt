@@ -135,7 +135,9 @@ fun HomeScreen(vm: SmartHomeViewModel, arabic: Boolean, expanded: Boolean, voice
                     RoomTabs(all, room, arabic) { vm.selectRoom(it) }
                 }
             }
-            if (visible.isEmpty()) item(span = { GridItemSpan(maxLineSpan) }) {
+            if (all.isEmpty() && connection !is ConnectionState.Connecting) item(span = { GridItemSpan(maxLineSpan) }) {
+                WelcomeCard(vm, arabic)
+            } else if (visible.isEmpty()) item(span = { GridItemSpan(maxLineSpan) }) {
                 GlassPanel(Modifier.fillMaxWidth(), contentPadding = 28.dp) {
                     Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text("🏠", style = MaterialTheme.typography.displaySmall)
@@ -187,3 +189,34 @@ private fun SummaryTile(icon: ImageVector, label: String, value: String, color: 
     }
 }
 
+
+
+/** First run (or a hub with no devices yet): three clear ways forward instead of an empty grid. */
+@Composable
+private fun WelcomeCard(vm: SmartHomeViewModel, arabic: Boolean) {
+    val localHub = com.homecore.smarthome.integration.net.platformSupportsLocalHub
+    GlassPanel(Modifier.fillMaxWidth(), tint = HomeColors.Cyan, contentPadding = 24.dp) {
+        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Text(if (arabic) "مرحباً بك في HomeCore 👋" else "Welcome to HomeCore 👋", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+            Text(
+                if (arabic) "لا توجد أجهزة متصلة بعد. اختر طريقة للبدء:" else "No devices connected yet. Pick how you want to start:",
+                style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            if (localHub) {
+                androidx.compose.material3.Button(onClick = { vm.selectTab(com.homecore.smarthome.presentation.AppTab.DEVICES) }, modifier = Modifier.fillMaxWidth()) {
+                    Text(if (arabic) "🔍  ابحث عن أجهزة في شبكتي" else "🔍  Find devices on my network")
+                }
+                androidx.compose.material3.FilledTonalButton(onClick = { vm.openSettingsPage("integrations") }, modifier = Modifier.fillMaxWidth()) {
+                    Text(if (arabic) "➕  أضف تكاملاً (MQTT، Shelly، Tasmota، ESPHome)" else "➕  Add an integration (MQTT, Shelly, Tasmota, ESPHome)")
+                }
+            } else {
+                androidx.compose.material3.Button(onClick = { vm.selectTab(com.homecore.smarthome.presentation.AppTab.SETTINGS) }, modifier = Modifier.fillMaxWidth()) {
+                    Text(if (arabic) "🏠  اتصل بـ Home Assistant" else "🏠  Connect to Home Assistant")
+                }
+            }
+            androidx.compose.material3.TextButton(onClick = { vm.setMockMode(true) }, modifier = Modifier.fillMaxWidth()) {
+                Text(if (arabic) "جرّب العرض التوضيحي بأجهزة وهمية" else "Try the demo with simulated devices")
+            }
+        }
+    }
+}

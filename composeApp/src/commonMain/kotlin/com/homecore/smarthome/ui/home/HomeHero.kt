@@ -108,6 +108,7 @@ fun HomeHero(devices: List<SmartDevice>, arabic: Boolean, statusLine: String, st
 
 /** Picks the single most useful nudge so the home screen tells you something, not just shows things. */
 private fun insight(devices: List<SmartDevice>, arabic: Boolean, hour: Int): String? {
+    if (devices.isEmpty()) return null
     val lightsOn = devices.count { it.type == DeviceType.LIGHT && it.isOn }
     val ac = devices.firstOrNull { it.type == DeviceType.AC && it.isOn }
     val lowBattery = devices.firstOrNull { (it.batteryPercent ?: 100) < 20 }

@@ -313,6 +313,12 @@ class SmartHomeViewModel(private val c: AppContainer) : ViewModel() {
     fun lockDeveloperMode() { versionTaps = 0; prefs.setDeveloperModeUnlocked(false) }
 
     // ---- developer mode -------------------------------------------------------------------
+    /** Settings sub-page to open next time the Settings tab shows (e.g. from the Home welcome card). */
+    private val _settingsPage = kotlinx.coroutines.flow.MutableStateFlow<String?>(null)
+    val settingsPage: StateFlow<String?> = _settingsPage
+    fun openSettingsPage(page: String) { _settingsPage.value = page; selectTab(AppTab.SETTINGS) }
+    fun consumeSettingsPage() { _settingsPage.value = null }
+
     fun setMockMode(enabled: Boolean) { haptics.tick(); _mockBannerDismissed.value = false; prefs.setMockModeEnabled(enabled) }
     fun setLatency(ms: Long) = prefs.setMockLatencyMs(ms)
     fun setSimulateErrors(enabled: Boolean) = prefs.setSimulateErrors(enabled)

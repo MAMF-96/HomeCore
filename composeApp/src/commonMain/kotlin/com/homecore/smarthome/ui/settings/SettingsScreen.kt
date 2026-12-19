@@ -51,6 +51,8 @@ const val APP_VERSION = "1.0.0 (1)"
 @Composable
 fun SettingsScreen(vm: SmartHomeViewModel, arabic: Boolean) {
     var page by rememberSaveable { mutableStateOf("main") }
+    val requested by vm.settingsPage.collectAsState()
+    androidx.compose.runtime.LaunchedEffect(requested) { requested?.let { page = it; vm.consumeSettingsPage() } }
     AnimatedContent(page) { p ->
         when (p) {
             "voice" -> VoiceAssistantsScreen(vm, arabic, onBack = { page = "main" })
