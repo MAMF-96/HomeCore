@@ -30,6 +30,8 @@ import com.homecore.smarthome.history.LogbookEvent
 import com.homecore.smarthome.history.Sample
 import com.homecore.smarthome.platform.currentTimeMillis
 import com.homecore.smarthome.ui.theme.HomeColors
+import com.homecore.smarthome.ui.theme.mono
+import androidx.compose.ui.unit.sp
 import kotlinx.datetime.Instant
 import kotlinx.datetime.TimeZone
 import kotlinx.datetime.toLocalDateTime
@@ -39,7 +41,7 @@ fun clockTime(millis: Long): String {
     return "${t.hour.toString().padStart(2, '0')}:${t.minute.toString().padStart(2, '0')}:${t.second.toString().padStart(2, '0')}"
 }
 
-/** History line graph with min/max labels (HA "History" panel style). */
+/** History area chart with mono max/min and start/end labels (reference "History (1h)" panel). */
 @Composable
 fun HistoryChart(samples: List<Sample>, color: Color, unit: String, modifier: Modifier = Modifier) {
     if (samples.size < 2) {
@@ -49,27 +51,28 @@ fun HistoryChart(samples: List<Sample>, color: Color, unit: String, modifier: Mo
     val min = samples.minOf { it.value }; val max = samples.maxOf { it.value }
     val span = (max - min).takeIf { it > 0.001f } ?: 1f
     val t0 = samples.first().millis; val t1 = samples.last().millis.coerceAtLeast(t0 + 1)
-    val grid = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.06f)
+    val grid = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f)
+    val muted = MaterialTheme.colorScheme.onSurfaceVariant
     Column(modifier) {
         Row {
-            Text("${formatOne(max.toDouble())}$unit", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f))
-            Text("${formatOne(min.toDouble())}$unit min", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text("${formatOne(max.toDouble())}$unit max", fontFamily = mono, fontSize = 10.5.sp, color = muted, modifier = Modifier.weight(1f))
+            Text("${formatOne(min.toDouble())}$unit min", fontFamily = mono, fontSize = 10.5.sp, color = muted)
         }
-        Canvas(Modifier.fillMaxWidth().height(110.dp).padding(vertical = 6.dp)) {
-            repeat(4) { i -> val y = size.height * i / 3f; drawLine(grid, androidx.compose.ui.geometry.Offset(0f, y), androidx.compose.ui.geometry.Offset(size.width, y)) }
+        Canvas(Modifier.fillMaxWidth().height(96.dp).padding(vertical = 8.dp)) {
+            drawLine(grid, androidx.compose.ui.geometry.Offset(0f, 0f), androidx.compose.ui.geometry.Offset(size.width, 0f))
             val path = Path()
             samples.forEachIndexed { i, s ->
                 val x = (s.millis - t0).toFloat() / (t1 - t0) * size.width
-                val y = size.height - (s.value - min) / span * size.height * 0.9f - size.height * 0.05f
+                val y = size.height - (s.value - min) / span * size.height * 0.8f - size.height * 0.1f
                 if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
             }
             val fill = Path().apply { addPath(path); lineTo(size.width, size.height); lineTo(0f, size.height); close() }
-            drawPath(fill, Brush.verticalGradient(listOf(color.copy(alpha = 0.3f), Color.Transparent)))
-            drawPath(path, color, style = Stroke(2.dp.toPx(), cap = StrokeCap.Round))
+            drawPath(fill, Brush.verticalGradient(listOf(color.copy(alpha = 0.32f), color.copy(alpha = 0.02f))))
+            drawPath(path, color, style = Stroke(2.dp.toPx(), cap = StrokeCap.Round, join = androidx.compose.ui.graphics.StrokeJoin.Round))
         }
         Row {
-            Text(clockTime(t0), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f))
-            Text(clockTime(t1), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(clockTime(t0).dropLast(3), fontFamily = mono, fontSize = 10.5.sp, color = muted, modifier = Modifier.weight(1f))
+            Text(clockTime(t1).dropLast(3), fontFamily = mono, fontSize = 10.5.sp, color = muted)
         }
     }
 }
@@ -95,19 +98,21 @@ private fun LogbookEvent.color() = when (this) {
     else -> HomeColors.Cyan
 }
 
-/** HA-style Logbook timeline (newest first). */
+/** HA-style Logbook timeline (newest first): hairline-separated rows with a mono time. */
 @Composable
 fun LogbookList(entries: List<LogbookEntry>, arabic: Boolean, max: Int = 30) {
     if (entries.isEmpty()) {
-        Text(if (arabic) "لا توجد أحداث بعد" else "No events yet", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text(if (arabic) "لا توجد أحداث بعد" else "No events recorded yet.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         return
     }
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        entries.asReversed().take(max).forEach { e ->
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Box(Modifier.size(8.dp).clip(CircleShape).background(e.event.color()))
-                Text(e.sentence(arabic), Modifier.weight(1f).padding(horizontal = 10.dp), style = MaterialTheme.typography.bodySmall)
-                Text(clockTime(e.millis), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    Column {
+        entries.asReversed().take(max).forEachIndexed { i, e ->
+            if (i > 0) HairlineDivider()
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(vertical = 8.dp)) {
+                Box(Modifier.size(6.dp).clip(CircleShape).background(e.event.color()))
+                Text(e.sentence(arabic), Modifier.weight(1f).padding(horizontal = 10.dp), style = MaterialTheme.typography.bodySmall, maxLines = 1,
+                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                Text(clockTime(e.millis).dropLast(3), fontFamily = mono, fontSize = 10.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
     }
@@ -120,7 +125,7 @@ fun EnergyBreakdown(kwh: Map<String, Double>, names: Map<String, String>, sinceM
     val hours = ((currentTimeMillis() - sinceMillis) / 3_600_000.0).coerceAtLeast(1.0 / 60)
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Row(verticalAlignment = Alignment.Bottom) {
-            Text(formatKwh(total), style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold, color = HomeColors.Amber)
+            Text(formatKwh(total), fontFamily = mono, fontSize = 22.sp, fontWeight = FontWeight.Bold, color = HomeColors.Amber)
             Text(
                 "  " + (if (arabic) "منذ ${clockTime(sinceMillis)} · متوسط ${formatOne(total / hours * 1000)} واط" else "since ${clockTime(sinceMillis)} · avg ${formatOne(total / hours * 1000)} W"),
                 style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(bottom = 4.dp),
@@ -134,7 +139,7 @@ fun EnergyBreakdown(kwh: Map<String, Double>, names: Map<String, String>, sinceM
                 Box(Modifier.weight(1f).height(8.dp).clip(CircleShape).background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.06f))) {
                     Box(Modifier.fillMaxWidth((v / max).toFloat()).height(8.dp).clip(CircleShape).background(HomeColors.Amber))
                 }
-                Text(formatKwh(v), Modifier.padding(start = 8.dp).width(72.dp), style = MaterialTheme.typography.labelSmall)
+                Text(formatKwh(v), Modifier.padding(start = 8.dp).width(72.dp), fontFamily = mono, fontSize = 11.sp)
             }
         }
     }

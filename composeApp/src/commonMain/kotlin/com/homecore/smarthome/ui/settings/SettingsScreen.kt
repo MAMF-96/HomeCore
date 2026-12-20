@@ -18,14 +18,14 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Hub
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.RecordVoiceOver
-import androidx.compose.material3.Button
+import com.homecore.smarthome.ui.components.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
-import androidx.compose.material3.Switch
+import com.homecore.smarthome.ui.components.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
@@ -41,6 +41,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.layout.size
+import com.homecore.smarthome.ui.theme.HomeColors
+import androidx.compose.ui.unit.sp
 import com.homecore.smarthome.model.BackendType
 import com.homecore.smarthome.presentation.SmartHomeViewModel
 import com.homecore.smarthome.ui.components.GlassPanel
@@ -63,10 +66,13 @@ fun SettingsScreen(vm: SmartHomeViewModel, arabic: Boolean) {
 }
 
 @Composable
-internal fun SettingsCard(title: String, content: @Composable () -> Unit) {
-    GlassPanel(Modifier.fillMaxWidth()) {
-        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+internal fun SettingsCard(title: String, icon: androidx.compose.ui.graphics.vector.ImageVector? = null, subtitle: String? = null, content: @Composable () -> Unit) {
+    GlassPanel(Modifier.fillMaxWidth(), contentPadding = 24.dp) {
+        Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+            Column {
+                com.homecore.smarthome.ui.components.CardTitle(title, icon = icon)
+                subtitle?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 4.dp)) }
+            }
             content()
         }
     }
@@ -75,8 +81,8 @@ internal fun SettingsCard(title: String, content: @Composable () -> Unit) {
 @Composable
 internal fun SwitchRow(title: String, subtitle: String?, checked: Boolean, onChange: (Boolean) -> Unit) {
     Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-        Column(Modifier.weight(1f)) {
-            Text(title)
+        Column(Modifier.weight(1f).padding(end = 12.dp)) {
+            Text(title, style = MaterialTheme.typography.bodyMedium)
             subtitle?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
         }
         Switch(checked = checked, onCheckedChange = onChange)
@@ -101,25 +107,42 @@ private fun SettingsMain(vm: SmartHomeViewModel, onOpenVoice: () -> Unit, onOpen
     var token by remember(hub) { mutableStateOf(hub.apiToken) }
 
     Column(
-        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
+        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 24.dp, vertical = 28.dp),
     ) {
-        Column(Modifier.widthIn(max = 760.dp).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Text(s.settings, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+        Column(Modifier.widthIn(max = 1020.dp).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(20.dp)) {
+            Text(s.settings, style = MaterialTheme.typography.headlineSmall)
 
-            SettingsCard(s.hubConfig) {
-                SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
-                    BackendType.entries.forEachIndexed { i, b ->
-                        SegmentedButton(
-                            selected = backend == b,
-                            onClick = {
-                                if (httpPort == backend.defaultPort.toString()) httpPort = b.defaultPort.toString()
-                                backend = b
-                            },
-                            shape = SegmentedButtonDefaults.itemShape(i, BackendType.entries.size),
-                        ) { Text(b.label) }
+            SettingsCard(if (lang == "ar") "المظهر واللغة" else "Appearance & Locale", icon = com.homecore.smarthome.ui.theme.Lucide.Globe) {
+                androidx.compose.foundation.layout.FlowRow(
+                    Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(24.dp), verticalArrangement = Arrangement.spacedBy(12.dp),
+                    itemVerticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                        Text(if (lang == "ar") "السمة" else "Theme", style = MaterialTheme.typography.bodyMedium)
+                        com.homecore.smarthome.ui.components.SegmentedTabs(
+                            items = listOf(true, false), selected = dark, onSelect = vm::setDarkTheme,
+                            label = { if (it) (if (lang == "ar") "داكن" else "Dark") else (if (lang == "ar") "فاتح" else "Light") },
+                            icon = { if (it) com.homecore.smarthome.ui.theme.Lucide.Moon else com.homecore.smarthome.ui.theme.Lucide.Sun },
+                        )
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                        Text(if (lang == "ar") "اللغة والاتجاه" else "Language & Layout", style = MaterialTheme.typography.bodyMedium)
+                        com.homecore.smarthome.ui.components.SegmentedTabs(
+                            items = listOf("en", "ar"), selected = lang, onSelect = vm::setLanguage,
+                            label = { if (it == "en") "English (LTR)" else "العربية (RTL)" },
+                        )
                     }
                 }
+            }
+
+            SettingsCard(s.hubConfig, icon = com.homecore.smarthome.ui.theme.Lucide.Server) {
+                com.homecore.smarthome.ui.components.SegmentedTabs(
+                    items = BackendType.entries, selected = backend, label = { it.label },
+                    onSelect = { b ->
+                        if (httpPort == backend.defaultPort.toString()) httpPort = b.defaultPort.toString()
+                        backend = b
+                    },
+                )
                 if (backend == BackendType.LOCAL_HUB) {
                     val ints by vm.localIntegrations.collectAsState()
                     val mock by vm.isMockMode.collectAsState()
@@ -135,9 +158,9 @@ private fun SettingsMain(vm: SmartHomeViewModel, onOpenVoice: () -> Unit, onOpen
                             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error,
                         )
                     }
-                    GlassPanel(Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).clickable(onClick = onOpenIntegrations), contentPadding = 14.dp) {
+                    GlassPanel(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).clickable(onClick = onOpenIntegrations), contentPadding = 14.dp, shape = RoundedCornerShape(12.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(Icons.Rounded.Hub, null, tint = MaterialTheme.colorScheme.primary)
+                            com.homecore.smarthome.ui.components.IconTile(com.homecore.smarthome.ui.theme.Lucide.Server, MaterialTheme.colorScheme.primary, size = 36.dp, iconSize = 18.dp, radius = 10.dp)
                             Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
                                 Text(if (lang == "ar") "التكاملات" else "Integrations", fontWeight = FontWeight.SemiBold)
                                 val online = ints.count { it.health == com.homecore.smarthome.model.IntegrationHealth.Online }
@@ -147,7 +170,7 @@ private fun SettingsMain(vm: SmartHomeViewModel, onOpenVoice: () -> Unit, onOpen
                                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
                             }
-                            Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, null)
+                            Icon(com.homecore.smarthome.ui.theme.Lucide.ChevronRight, null, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                     }
                     if (mock) Button(onClick = { vm.setHubConfig(hub.copy(backend = BackendType.LOCAL_HUB)); vm.goLive() }) {
@@ -188,25 +211,15 @@ private fun SettingsMain(vm: SmartHomeViewModel, onOpenVoice: () -> Unit, onOpen
 
             if (com.homecore.smarthome.integration.net.platformSupportsLocalHub) CameraDiscoverySection(vm, arabic = lang == "ar")
 
-            GlassPanel(Modifier.fillMaxWidth().clip(RoundedCornerShape(24.dp)).clickable(onClick = onOpenVoice)) {
+            GlassPanel(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).clickable(onClick = onOpenVoice), contentPadding = 20.dp) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Rounded.RecordVoiceOver, null, tint = MaterialTheme.colorScheme.primary)
-                    Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
-                        Text(s.voiceAssistants, fontWeight = FontWeight.SemiBold)
+                    com.homecore.smarthome.ui.components.IconTile(com.homecore.smarthome.ui.theme.Lucide.Mic, HomeColors.Violet)
+                    Column(Modifier.weight(1f).padding(horizontal = 14.dp)) {
+                        Text(s.voiceAssistants, style = MaterialTheme.typography.titleMedium)
                         Text(s.voiceAssistantsDesc, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
-                    Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, null)
+                    Icon(com.homecore.smarthome.ui.theme.Lucide.ChevronRight, null, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
-            }
-
-            SettingsCard(s.appearance) {
-                Text(s.language, style = MaterialTheme.typography.labelLarge)
-                SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
-                    listOf("en" to "English", "ar" to "العربية").forEachIndexed { i, (code, label) ->
-                        SegmentedButton(selected = lang == code, onClick = { vm.setLanguage(code) }, shape = SegmentedButtonDefaults.itemShape(i, 2)) { Text(label) }
-                    }
-                }
-                SwitchRow(s.darkTheme, null, dark, vm::setDarkTheme)
             }
 
             SettingsCard(s.about) {
@@ -214,8 +227,8 @@ private fun SettingsMain(vm: SmartHomeViewModel, onOpenVoice: () -> Unit, onOpen
                     Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).clickable { tapsLeft = vm.onVersionTapped() }.padding(vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text(s.version, Modifier.weight(1f))
-                    Text(APP_VERSION, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(s.version, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+                    Text(APP_VERSION, fontFamily = com.homecore.smarthome.ui.theme.mono, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 AnimatedVisibility(!dev && (tapsLeft ?: 5) in 1..3) {
                     Text("${tapsLeft} ${s.tapsToDev}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
@@ -234,7 +247,7 @@ private fun CameraDiscoverySection(vm: SmartHomeViewModel, arabic: Boolean) {
     val scanning by vm.cameraScanning.collectAsState()
     val last by vm.cameraLastScan.collectAsState()
     val found by vm.foundCameras.collectAsState()
-    SettingsCard(if (arabic) "اكتشاف الكاميرات" else "Camera discovery") {
+    SettingsCard(if (arabic) "اكتشاف الكاميرات" else "Camera discovery", icon = com.homecore.smarthome.ui.theme.Lucide.Radar) {
         SwitchRow(
             if (arabic) "بحث تلقائي عن الكاميرات" else "Scan for cameras automatically",
             if (arabic) "يبحث عند فتح التطبيق وعند تغيّر شبكة Wi-Fi وبشكل دوري، ويستثني الكاميرات المضافة والمتجاهلة."
@@ -243,14 +256,10 @@ private fun CameraDiscoverySection(vm: SmartHomeViewModel, arabic: Boolean) {
         )
         if (cfg.autoScan) {
             Text(if (arabic) "الفاصل الزمني" else "Scan every", style = MaterialTheme.typography.labelLarge)
-            SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
-                com.homecore.smarthome.discovery.CAMERA_SCAN_INTERVALS_MINUTES.forEachIndexed { i, m ->
-                    SegmentedButton(
-                        selected = cfg.intervalMinutes == m, onClick = { vm.setCameraScanInterval(m) },
-                        shape = SegmentedButtonDefaults.itemShape(i, com.homecore.smarthome.discovery.CAMERA_SCAN_INTERVALS_MINUTES.size),
-                    ) { Text(if (arabic) "$m د" else "$m min") }
-                }
-            }
+            com.homecore.smarthome.ui.components.SegmentedTabs(
+                items = com.homecore.smarthome.discovery.CAMERA_SCAN_INTERVALS_MINUTES, selected = cfg.intervalMinutes,
+                onSelect = { vm.setCameraScanInterval(it) }, label = { m -> if (arabic) "$m د" else "$m min" },
+            )
         }
         SwitchRow(
             if (arabic) "إشعار عند العثور على كاميرا جديدة" else "Notify me about new cameras",
@@ -273,7 +282,7 @@ private fun CameraDiscoverySection(vm: SmartHomeViewModel, arabic: Boolean) {
             )
         }
         if (cfg.dismissed.isNotEmpty()) {
-            androidx.compose.material3.TextButton(onClick = vm::resetDismissedCameras) {
+            com.homecore.smarthome.ui.components.TextButton(onClick = vm::resetDismissedCameras) {
                 Text(if (arabic) "إظهار الكاميرات المتجاهلة (${cfg.dismissed.size})" else "Show dismissed cameras again (${cfg.dismissed.size})")
             }
         }

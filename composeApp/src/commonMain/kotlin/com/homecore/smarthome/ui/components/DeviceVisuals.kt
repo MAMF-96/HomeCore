@@ -1,16 +1,5 @@
 package com.homecore.smarthome.ui.components
 
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.AcUnit
-import androidx.compose.material.icons.rounded.Lightbulb
-import androidx.compose.material.icons.rounded.Power
-import androidx.compose.material.icons.rounded.Sensors
-import androidx.compose.material.icons.rounded.WbSunny
-import androidx.compose.material.icons.rounded.Videocam
-import androidx.compose.material.icons.rounded.Movie
-import androidx.compose.material.icons.rounded.Code
-import androidx.compose.material.icons.rounded.Bedtime
-import androidx.compose.material.icons.automirrored.rounded.DirectionsWalk
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import com.homecore.smarthome.model.AcMode
@@ -18,20 +7,30 @@ import com.homecore.smarthome.model.DeviceType
 import com.homecore.smarthome.model.SmartDevice
 import com.homecore.smarthome.ui.strings.Strings
 import com.homecore.smarthome.ui.theme.HomeColors
+import com.homecore.smarthome.ui.theme.Lucide
 
 fun DeviceType.icon(): ImageVector = when (this) {
-    DeviceType.SWITCH -> Icons.Rounded.Power
-    DeviceType.LIGHT -> Icons.Rounded.Lightbulb
-    DeviceType.AC -> Icons.Rounded.AcUnit
-    DeviceType.SENSOR -> Icons.Rounded.Sensors
-    DeviceType.CAMERA -> Icons.Rounded.Videocam
+    DeviceType.SWITCH -> Lucide.PlugZap
+    DeviceType.LIGHT -> Lucide.Lightbulb
+    DeviceType.AC -> Lucide.Fan
+    DeviceType.SENSOR -> Lucide.Thermometer
+    DeviceType.CAMERA -> Lucide.Video
+}
+
+/** Fixed per-type colour of the reference design (icon tiles, power buttons, glows). */
+fun DeviceType.color(): Color = when (this) {
+    DeviceType.LIGHT -> HomeColors.Amber
+    DeviceType.AC -> HomeColors.Ice
+    DeviceType.SWITCH -> HomeColors.Cyan
+    DeviceType.SENSOR -> HomeColors.Mint
+    DeviceType.CAMERA -> HomeColors.Coral
 }
 
 fun SmartDevice.accent(): Color = when (type) {
     DeviceType.LIGHT -> rgbHex?.let(::parseHex)?.takeIf { it != Color.White } ?: HomeColors.Amber
     DeviceType.AC -> when (acMode) { AcMode.HEAT -> HomeColors.Coral; AcMode.FAN -> HomeColors.Mint; else -> HomeColors.Ice }
-    DeviceType.SWITCH -> HomeColors.Mint
-    DeviceType.SENSOR -> HomeColors.Violet
+    DeviceType.SWITCH -> HomeColors.Cyan
+    DeviceType.SENSOR -> HomeColors.Mint
     DeviceType.CAMERA -> HomeColors.Coral
 }
 
@@ -66,9 +65,9 @@ fun kelvinColor(k: Int): Color {
 
 /** Shared icon + colour for a scene, so Home and Scenes speak the same visual language. */
 fun com.homecore.smarthome.model.SmartScene.visual(): Pair<ImageVector, Color> = when (icon) {
-    "sunny" -> Icons.Rounded.WbSunny to HomeColors.Amber
-    "movie" -> Icons.Rounded.Movie to HomeColors.Violet
-    "away" -> Icons.AutoMirrored.Rounded.DirectionsWalk to HomeColors.Mint
-    "script" -> Icons.Rounded.Code to HomeColors.Coral
-    else -> Icons.Rounded.Bedtime to HomeColors.Ice
+    "sunny" -> Lucide.Sun to HomeColors.Amber
+    "movie" -> Lucide.Film to HomeColors.Violet
+    "away" -> Lucide.Shield to HomeColors.Cyan
+    "script" -> Lucide.CodeXml to HomeColors.Coral
+    else -> Lucide.Moon to HomeColors.Ice
 }

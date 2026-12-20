@@ -20,7 +20,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.DeleteSweep
 import androidx.compose.material.icons.rounded.NetworkPing
 import androidx.compose.material3.AssistChip
-import androidx.compose.material3.Button
+import com.homecore.smarthome.ui.components.Button
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -28,7 +28,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import com.homecore.smarthome.ui.components.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -74,9 +74,9 @@ fun DeveloperModeSection(vm: SmartHomeViewModel) {
             Column(Modifier.fillMaxWidth()) {
                 Row {
                     Text(s.latency, Modifier.weight(1f), color = if (mock) Color.Unspecified else MaterialTheme.colorScheme.onSurfaceVariant)
-                    Text("${latencyDraft.roundToLong()} ms", fontFamily = FontFamily.Monospace)
+                    Text("${latencyDraft.roundToLong()} ms", fontFamily = com.homecore.smarthome.ui.theme.mono)
                 }
-                Slider(
+                com.homecore.smarthome.ui.components.HomeSlider(
                     value = latencyDraft, onValueChange = { latencyDraft = it }, valueRange = 0f..2000f, steps = 39,
                     onValueChangeFinished = { vm.setLatency(latencyDraft.roundToLong()) }, enabled = mock,
                 )
@@ -86,7 +86,7 @@ fun DeveloperModeSection(vm: SmartHomeViewModel) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Button(onClick = { vm.testHubConnection() }) { Icon(Icons.Rounded.NetworkPing, null); Text(" ${s.testHub}") }
             }
-            ping?.let { Text(it.text, fontFamily = FontFamily.Monospace, fontSize = 12.sp, color = if (it.isError) MaterialTheme.colorScheme.error else HomeColors.Mint) }
+            ping?.let { Text(it.text, fontFamily = com.homecore.smarthome.ui.theme.mono, fontSize = 12.sp, color = if (it.isError) MaterialTheme.colorScheme.error else HomeColors.Mint) }
 
             Text(s.simulateDirective, style = MaterialTheme.typography.labelLarge)
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -103,8 +103,8 @@ fun DeveloperModeSection(vm: SmartHomeViewModel) {
             CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
                 OutlinedTextField(
                     raw, { raw = it }, minLines = 3, maxLines = 8,
-                    textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
-                    placeholder = { Text("{ \"directive\": { … } }", fontFamily = FontFamily.Monospace) },
+                    textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = com.homecore.smarthome.ui.theme.mono),
+                    placeholder = { Text("{ \"directive\": { … } }", fontFamily = com.homecore.smarthome.ui.theme.mono) },
                     modifier = Modifier.fillMaxWidth(),
                 )
             }
@@ -163,12 +163,12 @@ private fun LogLine(e: DebugLogEntry, open: Boolean, onClick: () -> Unit) {
                 e.latencyMs?.let { append("  (${it}ms)") }
                 if (e.payload != null) append(if (open) "  ▾" else "  ▸")
             },
-            fontFamily = FontFamily.Monospace, fontSize = 11.sp, color = color,
+            fontFamily = com.homecore.smarthome.ui.theme.mono, fontSize = 11.sp, color = color,
             fontWeight = if (e.direction == LogDirection.ERROR) FontWeight.Bold else FontWeight.Normal,
         )
         if (open && e.payload != null) {
             Text(
-                e.payload, fontFamily = FontFamily.Monospace, fontSize = 10.sp, color = Color(0xFFCFD8EA),
+                e.payload, fontFamily = com.homecore.smarthome.ui.theme.mono, fontSize = 10.sp, color = Color(0xFFCFD8EA),
                 modifier = Modifier.fillMaxWidth().heightIn(max = 320.dp).padding(start = 12.dp, top = 2.dp, bottom = 4.dp)
                     .background(Color.White.copy(alpha = 0.04f)).padding(6.dp),
             )

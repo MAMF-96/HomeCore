@@ -41,13 +41,13 @@ import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.Videocam
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.FilledTonalButton
+import com.homecore.smarthome.ui.components.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import com.homecore.smarthome.ui.components.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -90,6 +90,15 @@ import com.homecore.smarthome.ui.device.DeviceControlPanel
 import com.homecore.smarthome.ui.discovery.NewCamerasCard
 import com.homecore.smarthome.ui.settings.AddCameraFlow
 import com.homecore.smarthome.ui.theme.HomeColors
+import com.homecore.smarthome.ui.theme.LocalGlass
+import com.homecore.smarthome.ui.theme.Lucide
+import com.homecore.smarthome.ui.theme.mono
+import com.homecore.smarthome.ui.components.PillButton
+import com.homecore.smarthome.ui.components.PillStyle
+import com.homecore.smarthome.ui.components.SegmentedTabs
+import androidx.compose.foundation.border
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
 import kotlinx.datetime.Instant
@@ -108,7 +117,7 @@ fun CamerasScreen(vm: SmartHomeViewModel, arabic: Boolean, expanded: Boolean) {
         SystemBackHandler { vm.selectDevice(null) }
         Column(Modifier.fillMaxSize()) {
             Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                IconButton(onClick = { vm.selectDevice(null) }) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, if (arabic) "رجوع" else "Back") }
+                IconButton(onClick = { vm.selectDevice(null) }) { Icon(com.homecore.smarthome.ui.theme.Lucide.ArrowLeft, if (arabic) "رجوع" else "Back") }
                 Text(if (arabic) "الكاميرات" else "Cameras", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
             }
             DeviceControlPanel(sel, vm, arabic, pending = false, onClose = null, modifier = Modifier.weight(1f))
@@ -127,45 +136,65 @@ private fun CamerasHome(vm: SmartHomeViewModel, arabic: Boolean, expanded: Boole
     var adding by remember { mutableStateOf(false) }
     if (adding) AddCameraFlow(vm, arabic) { adding = false }
 
+    val pad = if (expanded) 32.dp else 20.dp
+    val columns by vm.cameraColumns.collectAsState()
     Column(Modifier.fillMaxSize()) {
-        Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text(if (arabic) "الكاميرات" else "Cameras", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp), itemVerticalAlignment = Alignment.CenterVertically) {
-                val online = cameras.onlineCameraCount()
-                Row(
-                    Modifier.clip(CircleShape).background(HomeColors.Mint.copy(alpha = 0.16f)).padding(horizontal = 12.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Box(Modifier.size(8.dp).clip(CircleShape).background(if (online > 0) HomeColors.Mint else Color.Gray))
+        Column(Modifier.padding(start = pad, end = pad, top = pad, bottom = 16.dp), verticalArrangement = Arrangement.spacedBy(20.dp)) {
+            val online = cameras.onlineCameraCount()
+            FlowRow(
+                Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
+                verticalArrangement = Arrangement.spacedBy(12.dp), itemVerticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column {
+                    Text(if (arabic) "الكاميرات" else "Cameras", style = MaterialTheme.typography.headlineSmall)
                     Text(
-                        if (arabic) "  $online متصلة من ${cameras.size}" else "  $online online of ${cameras.size}",
-                        style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold,
+                        if (arabic) "$online متصلة من ${cameras.size}" else "$online online of ${cameras.size}",
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 4.dp),
                     )
                 }
-                if (platformSupportsLocalHub) {
-                    FilledTonalButton(onClick = vm::scanCamerasNow, enabled = !scanning) {
-                        if (scanning) CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp) else Icon(Icons.Rounded.Radar, null, Modifier.size(18.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text(if (scanning) (if (arabic) "جارٍ البحث…" else "Scanning…") else if (arabic) "ابحث الآن" else "Scan now")
-                    }
-                    FilledTonalButton(onClick = { adding = true }) {
-                        Icon(Icons.Rounded.Add, null, Modifier.size(18.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text(if (arabic) "إضافة كاميرا" else "Add camera")
+                if (platformSupportsLocalHub) Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    PillButton(
+                        if (scanning) (if (arabic) "جارٍ البحث…" else "Scanning…") else if (arabic) "ابحث الآن" else "Scan now",
+                        onClick = vm::scanCamerasNow, enabled = !scanning, icon = if (scanning) Lucide.LoaderCircle else Lucide.Radar, style = PillStyle.Outline,
+                    )
+                    PillButton(if (arabic) "إضافة كاميرا" else "Add camera", onClick = { adding = true }, icon = Lucide.Plus)
+                }
+            }
+            FlowRow(
+                Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
+                verticalArrangement = Arrangement.spacedBy(12.dp), itemVerticalAlignment = Alignment.CenterVertically,
+            ) {
+                SegmentedTabs(
+                    items = listOf(0, 1), selected = section, onSelect = { section = it },
+                    label = { if (it == 0) (if (arabic) "مباشر" else "Live") else (if (arabic) "الوسائط" else "Media") },
+                    icon = { if (it == 0) Lucide.Video else Lucide.Image },
+                )
+                if (section == 0) Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(if (arabic) "التخطيط" else "Layout", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Row(
+                        Modifier.clip(RoundedCornerShape(10.dp)).background(LocalGlass.current.well).padding(3.dp),
+                        horizontalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        CAMERA_GRID_COLUMNS.forEach { n ->
+                            val sel = columns == n
+                            Text(
+                                "$n",
+                                Modifier.clip(RoundedCornerShape(7.dp)).background(if (sel) LocalGlass.current.wellSelected else Color.Transparent)
+                                    .clickable { vm.setCameraColumns(n) }.padding(horizontal = 10.dp, vertical = 4.dp),
+                                fontFamily = mono, fontSize = 12.sp, fontWeight = FontWeight.SemiBold,
+                                color = if (sel) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
                     }
                 }
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                FilterChip(section == 0, { section = 0 }, label = { Text(if (arabic) "مباشر" else "Live") }, leadingIcon = { Icon(Icons.Rounded.Videocam, null, Modifier.size(16.dp)) })
-                FilterChip(section == 1, { section = 1 }, label = { Text(if (arabic) "الوسائط" else "Media") }, leadingIcon = { Icon(Icons.Rounded.Image, null, Modifier.size(16.dp)) })
-            }
         }
-        if (section == 0) LiveGrid(vm, arabic, cameras, focusedId, Modifier.weight(1f)) else CameraMediaSection(arabic, Modifier.weight(1f))
+        if (section == 0) LiveGrid(vm, arabic, cameras, focusedId, pad, Modifier.weight(1f)) else CameraMediaSection(arabic, pad, Modifier.weight(1f))
     }
 }
 
 @Composable
-private fun LiveGrid(vm: SmartHomeViewModel, arabic: Boolean, cameras: List<SmartDevice>, focusedId: String?, modifier: Modifier) {
+private fun LiveGrid(vm: SmartHomeViewModel, arabic: Boolean, cameras: List<SmartDevice>, focusedId: String?, pad: androidx.compose.ui.unit.Dp, modifier: Modifier) {
     val columns by vm.cameraColumns.collectAsState()
     val found by vm.foundCameras.collectAsState()
     val state = rememberLazyGridState()
@@ -175,20 +204,12 @@ private fun LiveGrid(vm: SmartHomeViewModel, arabic: Boolean, cameras: List<Smar
     LazyVerticalGrid(
         columns = GridCells.Fixed(columns),
         state = state,
-        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 96.dp),
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+        contentPadding = PaddingValues(start = pad, end = pad, top = 4.dp, bottom = 40.dp),
+        horizontalArrangement = Arrangement.spacedBy(16.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp),
         modifier = modifier.fillMaxSize(),
     ) {
         if (found.isNotEmpty()) item(key = "found", span = { GridItemSpan(maxLineSpan) }) { NewCamerasCard(vm, arabic) }
-        item(key = "layout", span = { GridItemSpan(maxLineSpan) }) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(if (arabic) "التخطيط" else "Layout", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                CAMERA_GRID_COLUMNS.forEach { n ->
-                    FilterChip(columns == n, { vm.setCameraColumns(n) }, label = { Text("$n") })
-                }
-            }
-        }
         if (cameras.isEmpty()) item(key = "empty", span = { GridItemSpan(maxLineSpan) }) { EmptyCameras(arabic) }
         items(cameras, key = { it.id }) { d ->
             CameraTile(d, live = d.id in live, selected = d.id == focusedId, arabic = arabic, vm = vm, onClick = { vm.selectDevice(d.id) })
@@ -200,7 +221,7 @@ private fun LiveGrid(vm: SmartHomeViewModel, arabic: Boolean, cameras: List<Smar
 private fun EmptyCameras(arabic: Boolean) {
     GlassPanel(Modifier.fillMaxWidth(), contentPadding = 28.dp) {
         Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Icon(Icons.Rounded.Videocam, null, Modifier.size(40.dp), tint = HomeColors.Cyan)
+            com.homecore.smarthome.ui.components.IconTile(Lucide.Video, HomeColors.Cyan)
             Text(if (arabic) "لا كاميرات بعد" else "No cameras yet", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
             Text(
                 if (arabic) "اضغط «ابحث الآن» أو «إضافة كاميرا» (كاميرا IP أو V720 أو PV)." else "Tap “Scan now” or “Add camera” (IP camera, V720 or PV).",
@@ -213,26 +234,32 @@ private fun EmptyCameras(arabic: Boolean) {
 /** One camera: picture (live for V720/MJPEG within the limit, thumbnail otherwise) plus name / status / battery / REC / quick actions. */
 @Composable
 private fun CameraTile(d: SmartDevice, live: Boolean, selected: Boolean, arabic: Boolean, vm: SmartHomeViewModel, onClick: () -> Unit) {
-    GlassPanel(
-        Modifier.clip(RoundedCornerShape(24.dp)).clickable(onClick = onClick),
-        tint = if (d.isOnline) d.accent() else null, strong = selected, contentPadding = 0.dp,
+    val shape = RoundedCornerShape(16.dp)
+    Box(
+        Modifier.fillMaxWidth().aspectRatio(16f / 9f).clip(shape).background(Color.Black)
+            .border(1.dp, if (selected) HomeColors.Cyan.copy(alpha = 0.65f) else LocalGlass.current.border, shape)
+            .clickable(onClick = onClick),
     ) {
-        Box(Modifier.fillMaxWidth().aspectRatio(16f / 9f).clip(RoundedCornerShape(24.dp)).background(Color.Black)) {
-            if (live) LiveLayer(d, arabic, vm) else CameraThumbnail(d, Modifier.fillMaxSize())
-            Row(
-                Modifier.align(Alignment.TopStart).padding(8.dp).clip(RoundedCornerShape(12.dp)).background(Color.Black.copy(alpha = 0.55f)).padding(horizontal = 8.dp, vertical = 3.dp),
-                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                Box(Modifier.size(8.dp).clip(CircleShape).background(if (d.isOnline) HomeColors.Mint else Color(0xFFE53935)))
-                Text(d.displayName(arabic), color = Color.White, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+        if (live) LiveLayer(d, arabic, vm) else CameraThumbnail(d, Modifier.fillMaxSize())
+        Row(
+            Modifier.fillMaxWidth().background(Brush.verticalGradient(listOf(Color.Black.copy(alpha = 0.75f), Color.Black.copy(alpha = 0.3f), Color.Transparent)))
+                .padding(12.dp),
+            verticalAlignment = Alignment.Top,
+        ) {
+            Column(Modifier.weight(1f)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (!d.isOnline) { Box(Modifier.size(7.dp).clip(CircleShape).background(HomeColors.Coral)); Spacer(Modifier.width(6.dp)) }
+                    Text(d.displayName(arabic), color = Color.White, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+                Text(
+                    if (!d.isOnline) (if (arabic) "غير متصلة" else "Offline") else listOfNotNull(d.streamKind?.name, d.areaName ?: if (arabic) d.room.labelAr else d.room.labelEn).joinToString(" · "),
+                    color = Color.White.copy(alpha = 0.8f), fontFamily = mono, fontSize = 10.sp, maxLines = 1,
+                )
             }
             d.batteryPercent?.let { b ->
-                Row(
-                    Modifier.align(Alignment.TopEnd).padding(8.dp).clip(RoundedCornerShape(12.dp)).background(Color.Black.copy(alpha = 0.55f)).padding(horizontal = 6.dp, vertical = 3.dp),
-                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp),
-                ) {
-                    Icon(if (b < 20) Icons.Rounded.BatteryAlert else Icons.Rounded.BatteryFull, null, Modifier.size(14.dp), tint = if (b < 20) Color(0xFFFFB74D) else Color.White)
-                    Text("$b%", color = Color.White, style = MaterialTheme.typography.labelSmall)
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Icon(if (b < 20) Lucide.BatteryLow else Lucide.Battery, null, Modifier.size(14.dp), tint = if (b < 20) HomeColors.Amber else Color.White)
+                    Text("$b%", color = Color.White, fontFamily = mono, fontSize = 10.sp)
                 }
             }
         }
@@ -260,16 +287,16 @@ private fun BoxScope.LiveLayer(d: SmartDevice, arabic: Boolean, vm: SmartHomeVie
     CameraFeedView(feed, Modifier.fillMaxSize(), ContentScale.Crop)
     RecordingBadge(recorder, arabic, Modifier.align(Alignment.BottomStart).padding(8.dp))
     Row(Modifier.align(Alignment.BottomEnd).padding(6.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-        TileButton(Icons.Rounded.PhotoCamera, photoWord, enabled = feed.latestJpeg != null) {
+        TileButton(Lucide.Camera, photoWord, enabled = feed.latestJpeg != null) {
             scope.launch {
                 val n = runCatching { savePhoto(feed, name) }.toNotice(arabic, photoWord)
                 vm.notify(n.text, n.isError)
             }
         }
         if (feed.canRecord && MediaSaver.supportsRecording) TileButton(
-            if (recorder.recording) Icons.Rounded.Stop else Icons.Rounded.FiberManualRecord,
+            if (recorder.recording) Lucide.Square else Lucide.CircleDot,
             if (recorder.recording) (if (arabic) "إيقاف" else "Stop") else if (arabic) "تسجيل" else "Record",
-            enabled = !recorder.saving, tint = Color(0xFFE53935),
+            enabled = !recorder.saving, tint = HomeColors.Coral,
         ) {
             if (recorder.recording) scope.launch {
                 val r = captureScope.async { recorder.stop() }.await()
@@ -282,15 +309,15 @@ private fun BoxScope.LiveLayer(d: SmartDevice, arabic: Boolean, vm: SmartHomeVie
 @Composable
 private fun TileButton(icon: androidx.compose.ui.graphics.vector.ImageVector, label: String, enabled: Boolean = true, tint: Color = Color.White, onClick: () -> Unit) {
     Box(
-        Modifier.size(34.dp).clip(CircleShape).background(Color.Black.copy(alpha = 0.55f)).clickable(enabled = enabled, onClick = onClick),
+        Modifier.size(32.dp).clip(RoundedCornerShape(8.dp)).background(Color.Black.copy(alpha = 0.55f)).clickable(enabled = enabled, onClick = onClick),
         contentAlignment = Alignment.Center,
-    ) { Icon(icon, label, Modifier.size(18.dp), tint = if (enabled) tint else tint.copy(alpha = 0.4f)) }
+    ) { Icon(icon, label, Modifier.size(16.dp), tint = if (enabled) tint else tint.copy(alpha = 0.4f)) }
 }
 
 // ------------------------------------------------------------------ media
 
 @Composable
-private fun CameraMediaSection(arabic: Boolean, modifier: Modifier) {
+private fun CameraMediaSection(arabic: Boolean, pad: androidx.compose.ui.unit.Dp, modifier: Modifier) {
     if (!MediaLibrary.supported) {
         Box(modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
             Text(
@@ -311,7 +338,7 @@ private fun CameraMediaSection(arabic: Boolean, modifier: Modifier) {
             onDismissRequest = { deleting = null },
             title = { Text(if (arabic) "حذف الملف؟" else "Delete this file?") },
             text = { Text(item.name) },
-            confirmButton = { TextButton(onClick = { deleting = null; scope.launch { MediaLibrary.delete(item); reload++ } }) { Text(if (arabic) "حذف" else "Delete", color = Color(0xFFE53935)) } },
+            confirmButton = { TextButton(onClick = { deleting = null; scope.launch { MediaLibrary.delete(item); reload++ } }) { Text(if (arabic) "حذف" else "Delete", color = HomeColors.Coral) } },
             dismissButton = { TextButton(onClick = { deleting = null }) { Text(if (arabic) "إلغاء" else "Cancel") } },
         )
     }
@@ -328,7 +355,7 @@ private fun CameraMediaSection(arabic: Boolean, modifier: Modifier) {
         else -> {
             val groups = remember(list) { groupMediaByCamera(list) }
             androidx.compose.foundation.lazy.LazyColumn(
-                modifier.fillMaxSize(), contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 96.dp),
+                modifier.fillMaxSize(), contentPadding = PaddingValues(start = pad, end = pad, top = 4.dp, bottom = 40.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 groups.forEach { (camera, files) ->
@@ -352,7 +379,7 @@ private fun CameraMediaSection(arabic: Boolean, modifier: Modifier) {
 private fun MediaRow(item: MediaItem, arabic: Boolean, onDelete: () -> Unit) {
     GlassPanel(Modifier.fillMaxWidth(), contentPadding = 10.dp) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Icon(if (item.isVideo) Icons.Rounded.Movie else Icons.Rounded.Image, null, tint = if (item.isVideo) HomeColors.Amber else HomeColors.Cyan)
+            com.homecore.smarthome.ui.components.IconTile(if (item.isVideo) Lucide.Film else Lucide.Image, if (item.isVideo) HomeColors.Amber else HomeColors.Cyan, size = 36.dp, iconSize = 16.dp, radius = 10.dp)
             Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
                 Text(formatMediaDate(item.modifiedMs), fontWeight = FontWeight.SemiBold, maxLines = 1)
                 Text(

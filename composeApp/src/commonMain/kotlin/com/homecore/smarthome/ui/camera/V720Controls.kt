@@ -22,7 +22,7 @@ import androidx.compose.material.icons.rounded.Wifi
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.FilledTonalButton
+import com.homecore.smarthome.ui.components.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -30,7 +30,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import com.homecore.smarthome.ui.components.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -191,7 +191,7 @@ fun V720Controls(d: SmartDevice, vm: SmartHomeViewModel, arabic: Boolean, talk: 
                 )
                 var vol by remember(d.id) { mutableFloatStateOf(info.int("setSpkVol")?.toFloat() ?: 50f) }
                 Text((if (arabic) "مستوى مكبّر الكاميرا (تجريبي): " else "Camera speaker volume (experimental): ") + vol.toInt(), style = MaterialTheme.typography.labelMedium)
-                Slider(vol, { vol = it }, valueRange = 0f..100f, enabled = ready, onValueChangeFinished = { cmd(V720Commands.speakerVolume(vol.toInt())) })
+                com.homecore.smarthome.ui.components.HomeSlider(vol, { vol = it }, valueRange = 0f..100f, enabled = ready, onValueChangeFinished = { cmd(V720Commands.speakerVolume(vol.toInt())) })
             }
 
             // ---------------------------------------------------------------- Image

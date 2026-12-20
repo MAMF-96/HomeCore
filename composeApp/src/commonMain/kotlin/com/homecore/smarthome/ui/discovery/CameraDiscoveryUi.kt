@@ -7,11 +7,11 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Videocam
-import androidx.compose.material3.Button
+import com.homecore.smarthome.ui.components.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import com.homecore.smarthome.ui.components.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -21,7 +21,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.width
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -58,29 +61,30 @@ fun NewCamerasCard(vm: SmartHomeViewModel, arabic: Boolean) {
     val found by vm.foundCameras.collectAsState()
     val adding by vm.addingCamera.collectAsState()
     if (found.isEmpty()) return
-    GlassPanel(Modifier.fillMaxWidth(), tint = HomeColors.Cyan, contentPadding = 16.dp) {
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(Icons.Rounded.Videocam, null, tint = HomeColors.Cyan)
-                Text(
-                    (if (arabic) "تم العثور على كاميرات جديدة" else "New cameras found") + " (${found.size})",
-                    Modifier.padding(start = 8.dp), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold,
-                )
+    GlassPanel(Modifier.fillMaxWidth(), contentPadding = 20.dp) {
+        Column {
+            Text(
+                (if (arabic) "تم العثور على كاميرات جديدة" else "New cameras found on network") + " (${found.size})",
+                style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(bottom = 8.dp),
+            )
+            found.forEachIndexed { i, cam ->
+                if (i > 0) com.homecore.smarthome.ui.components.HairlineDivider()
+                FoundCameraRow(cam, adding == cam.id, adding != null, arabic, { vm.addFoundCamera(cam) }, { vm.dismissFoundCamera(cam.id) })
             }
-            found.forEach { cam -> FoundCameraRow(cam, adding == cam.id, adding != null, arabic, { vm.addFoundCamera(cam) }, { vm.dismissFoundCamera(cam.id) }) }
         }
     }
 }
 
 @Composable
 private fun FoundCameraRow(cam: FoundCamera, busy: Boolean, anyBusy: Boolean, arabic: Boolean, onAdd: () -> Unit, onDismiss: () -> Unit) {
-    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+    Row(Modifier.fillMaxWidth().padding(vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f)) {
-            Text(cam.label, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text(cam.detail, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(cam.label, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(cam.detail, fontFamily = com.homecore.smarthome.ui.theme.mono, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
-        TextButton(onClick = onDismiss, enabled = !anyBusy) { Text(if (arabic) "تجاهل" else "Dismiss") }
-        Button(onClick = onAdd, enabled = !anyBusy) { Text(if (busy) "…" else if (arabic) "إضافة" else "Add") }
+        com.homecore.smarthome.ui.components.PillButton(if (arabic) "تجاهل" else "Dismiss", onClick = onDismiss, enabled = !anyBusy, style = com.homecore.smarthome.ui.components.PillStyle.Ghost)
+        Spacer(Modifier.width(8.dp))
+        com.homecore.smarthome.ui.components.PillButton(if (busy) "…" else if (arabic) "إضافة" else "Add", onClick = onAdd, enabled = !anyBusy, icon = com.homecore.smarthome.ui.theme.Lucide.Check)
     }
 }
 

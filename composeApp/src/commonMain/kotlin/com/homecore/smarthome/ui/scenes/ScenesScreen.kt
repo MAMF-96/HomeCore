@@ -36,7 +36,7 @@ import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Switch
+import com.homecore.smarthome.ui.components.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
@@ -61,6 +61,15 @@ import com.homecore.smarthome.presentation.SmartHomeViewModel
 import com.homecore.smarthome.ui.components.GlassPanel
 import com.homecore.smarthome.ui.strings.LocalStrings
 import com.homecore.smarthome.ui.theme.HomeColors
+import com.homecore.smarthome.ui.theme.Lucide
+import com.homecore.smarthome.ui.components.HairlineDivider
+import com.homecore.smarthome.ui.components.IconTile
+import com.homecore.smarthome.ui.components.PageHeader
+import com.homecore.smarthome.ui.components.PillButton
+import com.homecore.smarthome.ui.components.PillStyle
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.width
 
 @Composable
 fun ScenesScreen(vm: SmartHomeViewModel, arabic: Boolean, expanded: Boolean) {
@@ -75,49 +84,52 @@ fun ScenesScreen(vm: SmartHomeViewModel, arabic: Boolean, expanded: Boolean) {
     var sceneNew by remember { mutableStateOf(false) }
     val txt = AutomationText(devices, scenes, arabic)
 
-    Box(Modifier.fillMaxSize()) {
-        LazyVerticalGrid(
-            columns = GridCells.Adaptive(if (expanded) 220.dp else 156.dp),
-            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 96.dp),
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-            modifier = Modifier.fillMaxSize(),
-        ) {
-            item(span = { GridItemSpan(maxLineSpan) }) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(s.oneTapScenes, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
-                    if (editable) androidx.compose.material3.FilledTonalButton(onClick = { sceneNew = true }) {
-                        Icon(Icons.Rounded.Add, null); Text(if (arabic) " مشهد" else " Scene")
-                    }
-                }
-            }
-            items(scenes, key = { it.id }) { scene ->
-                Box {
-                    SceneCard(scene, arabic, s.run) { vm.runScene(scene.id) }
-                    if (editable) androidx.compose.material3.IconButton(onClick = { sceneEdit = scene }, modifier = Modifier.align(Alignment.TopEnd)) {
-                        Icon(Icons.Rounded.Edit, if (arabic) "تعديل" else "Edit", modifier = Modifier.size(18.dp))
-                    }
-                }
-            }
-            item(span = { GridItemSpan(maxLineSpan) }) {
-                Text(s.automations, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 12.dp))
-            }
-            items(rules, key = { it.id }, span = { GridItemSpan(maxLineSpan) }) { rule ->
-                RuleCard(
-                    rule, txt, arabic,
-                    onToggle = { vm.setAutomation(rule.id, it) },
-                    onRun = { vm.triggerAutomation(rule.id) },
-                    onEdit = { editing = rule },
-                    onDelete = { vm.deleteAutomation(rule.id) },
-                )
+    val pad = if (expanded) 32.dp else 20.dp
+    LazyVerticalGrid(
+        columns = GridCells.Adaptive(if (expanded) 240.dp else 200.dp),
+        contentPadding = PaddingValues(start = pad, end = pad, top = pad, bottom = 40.dp),
+        horizontalArrangement = Arrangement.spacedBy(16.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp),
+        modifier = Modifier.fillMaxSize(),
+    ) {
+        item(span = { GridItemSpan(maxLineSpan) }) {
+            PageHeader(
+                if (arabic) "المشاهد والأتمتة" else "Scenes & Automation",
+                if (arabic) "أجواء الغرف بلمسة واحدة، ومحفزات وشروط وإجراءات على طريقة Home Assistant."
+                else "One-tap room moods and Home Assistant–style triggers, conditions, and actions.",
+            ) {
+                if (editable) PillButton(if (arabic) "مشهد" else "Scene", onClick = { sceneNew = true }, icon = Lucide.Plus, style = PillStyle.Outline)
             }
         }
-        ExtendedFloatingActionButton(
-            onClick = { creating = true },
-            icon = { Icon(Icons.Rounded.Add, null) },
-            text = { Text(if (arabic) "أتمتة" else "Automation") },
-            modifier = Modifier.align(Alignment.BottomEnd).padding(20.dp),
-        )
+        items(scenes, key = { it.id }) { scene ->
+            SceneCard(
+                scene, arabic, devices, if (arabic) s.run else "Activate",
+                onRun = { vm.runScene(scene.id) },
+                onEdit = if (editable) ({ sceneEdit = scene }) else null,
+            )
+        }
+        item(span = { GridItemSpan(maxLineSpan) }) {
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 16.dp)) {
+                Text(if (arabic) s.automations else "Automation Rules", style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
+                PillButton(if (arabic) "إضافة قاعدة" else "Add Rule", onClick = { creating = true }, icon = Lucide.Plus, style = PillStyle.Outline)
+            }
+        }
+        if (rules.isNotEmpty()) item(span = { GridItemSpan(maxLineSpan) }) {
+            GlassPanel(Modifier.fillMaxWidth(), contentPadding = 0.dp) {
+                Column {
+                    rules.forEachIndexed { i, rule ->
+                        if (i > 0) HairlineDivider()
+                        RuleRow(
+                            rule, txt, arabic,
+                            onToggle = { vm.setAutomation(rule.id, it) },
+                            onRun = { vm.triggerAutomation(rule.id) },
+                            onEdit = { editing = rule },
+                            onDelete = { vm.deleteAutomation(rule.id) },
+                        )
+                    }
+                }
+            }
+        }
     }
 
     if (sceneNew || sceneEdit != null) {
@@ -140,59 +152,79 @@ fun ScenesScreen(vm: SmartHomeViewModel, arabic: Boolean, expanded: Boolean) {
 }
 
 @Composable
-private fun SceneCard(scene: SmartScene, arabic: Boolean, runLabel: String, onRun: () -> Unit) {
-    val (icon, color) = scene.visual()
-    GlassPanel(Modifier.clip(RoundedCornerShape(24.dp)).clickable(onClick = onRun), tint = color) {
-        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Box(Modifier.size(44.dp).clip(CircleShape).background(color.copy(alpha = 0.25f)), contentAlignment = Alignment.Center) {
-                Icon(icon, null, tint = color)
+private fun SceneCard(scene: SmartScene, arabic: Boolean, devices: List<com.homecore.smarthome.model.SmartDevice>, runLabel: String, onRun: () -> Unit, onEdit: (() -> Unit)?) {
+    val (icon, _) = scene.visual()
+    val names = scene.commands.mapNotNull { c -> devices.firstOrNull { it.id == c.deviceId }?.displayName(arabic) }.distinct()
+    GlassPanel(Modifier.fillMaxWidth(), contentPadding = 20.dp) {
+        Column {
+            Row(verticalAlignment = Alignment.Top) {
+                IconTile(icon, HomeColors.Amber)
+                Spacer(Modifier.weight(1f))
+                if (onEdit != null) Box(Modifier.size(32.dp).clip(RoundedCornerShape(10.dp)).clickable(onClick = onEdit), contentAlignment = Alignment.Center) {
+                    Icon(Lucide.Pencil, if (arabic) "تعديل" else "Edit", Modifier.size(14.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
             }
-            Text(scene.displayName(arabic), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+            Text(scene.displayName(arabic), style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(top = 16.dp))
             Text(
-                (if (scene.commands.isNotEmpty()) "${scene.commands.size} ${if (arabic) "أوامر" else "actions"} · " else "") + runLabel,
+                names.joinToString(if (arabic) "، " else ", ").ifEmpty { if (arabic) "بلا أجهزة بعد" else "No devices yet" },
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 2, minLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 6.dp),
             )
+            HairlineDivider(Modifier.padding(top = 16.dp))
+            Row(Modifier.fillMaxWidth().padding(top = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    "${scene.commands.size} ${if (arabic) "أوامر" else "actions"}",
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f),
+                )
+                PillButton(runLabel, onClick = onRun, icon = Lucide.Play, style = PillStyle.Amber)
+            }
         }
     }
 }
 
 @Composable
-private fun RuleCard(
+private fun RuleRow(
     rule: AutomationRule, txt: AutomationText, arabic: Boolean,
     onToggle: (Boolean) -> Unit, onRun: () -> Unit, onEdit: () -> Unit, onDelete: () -> Unit,
 ) {
     val s = LocalStrings.current
-    GlassPanel(Modifier.fillMaxWidth()) {
-        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+    val muted = MaterialTheme.colorScheme.onSurfaceVariant
+    Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(
-                    when (rule.triggers.firstOrNull()) {
-                        is AutomationTrigger.Time -> Icons.Rounded.Schedule
-                        is AutomationTrigger.State -> Icons.Rounded.ToggleOn
-                        else -> Icons.Rounded.Thermostat
-                    },
-                    null, tint = MaterialTheme.colorScheme.secondary,
+                Text(rule.name, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false))
+                Text(
+                    "  · " + (rule.lastTriggeredMillis?.let { (if (arabic) "آخر تشغيل " else "last run ") + ago(it, arabic) } ?: if (arabic) "لم تُشغَّل بعد" else "never run"),
+                    style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Normal, color = muted, maxLines = 1,
                 )
-                Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
-                    Text(rule.name, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-                    Text(
-                        rule.lastTriggeredMillis?.let { (if (arabic) "آخر تشغيل: " else "Last triggered: ") + ago(it, arabic) }
-                            ?: if (arabic) "لم تُشغَّل بعد" else "Never triggered",
-                        style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-                Switch(checked = rule.enabled, onCheckedChange = onToggle)
             }
-            rule.triggers.forEach { Line(s.ifLabel.takeIf { arabic } ?: "WHEN", HomeColors.Violet, txt.trigger(it)) }
-            rule.conditions.forEach { Line(if (arabic) "و" else "AND IF", HomeColors.Amber, txt.condition(it)) }
-            rule.actions.forEach { Line(s.thenLabel, HomeColors.Cyan, txt.action(it)) }
-            rule.readOnlyReason?.let { Text(it, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
-            Row(horizontalArrangement = Arrangement.End, modifier = Modifier.fillMaxWidth()) {
-                IconButton(onClick = onRun) { Icon(Icons.Rounded.PlayArrow, s.run) }
-                if (rule.readOnlyReason == null) IconButton(onClick = onEdit) { Icon(Icons.Rounded.Edit, null) }
-                IconButton(onClick = onDelete) { Icon(Icons.Rounded.Delete, null, tint = MaterialTheme.colorScheme.error) }
+            val line = androidx.compose.ui.text.buildAnnotatedString {
+                append((if (arabic) s.ifLabel else "IF") + " ")
+                append(rule.triggers.joinToString(if (arabic) " أو " else " OR ") { txt.trigger(it) })
+                if (rule.conditions.isNotEmpty()) append((if (arabic) " و " else " AND ") + rule.conditions.joinToString(if (arabic) " و " else " AND ") { txt.condition(it) })
+                pushStyle(androidx.compose.ui.text.SpanStyle(color = HomeColors.Amber))
+                append(" → " + s.thenLabel.let { if (arabic) it else "THEN" } + " ")
+                append(rule.actions.joinToString(" → ") { txt.action(it) })
+                pop()
             }
+            Text(line, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface)
+            rule.readOnlyReason?.let { Text(it, style = MaterialTheme.typography.labelSmall, color = muted) }
         }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            RowIcon(Lucide.Play, s.run, onRun)
+            if (rule.readOnlyReason == null) RowIcon(Lucide.Pencil, if (arabic) "تعديل" else "Edit", onEdit)
+            RowIcon(Lucide.Trash2, if (arabic) "حذف" else "Delete", onDelete, danger = true)
+            Spacer(Modifier.width(8.dp))
+            com.homecore.smarthome.ui.components.Switch(checked = rule.enabled, onCheckedChange = onToggle, color = Color(0xFFF59E0B))
+        }
+    }
+}
+
+@Composable
+private fun RowIcon(icon: androidx.compose.ui.graphics.vector.ImageVector, description: String, onClick: () -> Unit, danger: Boolean = false) {
+    Box(Modifier.size(32.dp).clip(RoundedCornerShape(8.dp)).clickable(onClick = onClick), contentAlignment = Alignment.Center) {
+        Icon(icon, description, Modifier.size(14.dp), tint = if (danger) HomeColors.Coral.copy(alpha = 0.85f) else MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
 

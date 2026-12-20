@@ -32,14 +32,14 @@ import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import com.homecore.smarthome.model.CameraProtocol
-import androidx.compose.material3.Button
+import com.homecore.smarthome.ui.components.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Switch
+import com.homecore.smarthome.ui.components.Switch
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import com.homecore.smarthome.ui.components.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -54,6 +54,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import com.homecore.smarthome.model.IntegrationConfig
 import com.homecore.smarthome.model.IntegrationHealth
@@ -76,13 +77,13 @@ fun IntegrationKind.color(): Color = when (this) {
 }
 
 private fun IntegrationKind.icon() = when (this) {
-    IntegrationKind.MQTT -> Icons.Rounded.Hub
-    IntegrationKind.SHELLY -> Icons.Rounded.Bolt
-    IntegrationKind.TASMOTA -> Icons.Rounded.SettingsInputAntenna
-    IntegrationKind.ESPHOME -> Icons.Rounded.Memory
-    IntegrationKind.CAMERA -> Icons.Rounded.Videocam
-    IntegrationKind.V720 -> Icons.Rounded.Videocam
-    IntegrationKind.PV_NOVATEK -> Icons.Rounded.Videocam
+    IntegrationKind.MQTT -> com.homecore.smarthome.ui.theme.Lucide.Server
+    IntegrationKind.SHELLY -> com.homecore.smarthome.ui.theme.Lucide.PlugZap
+    IntegrationKind.TASMOTA -> com.homecore.smarthome.ui.theme.Lucide.Wifi
+    IntegrationKind.ESPHOME -> com.homecore.smarthome.ui.theme.Lucide.Terminal
+    IntegrationKind.CAMERA -> com.homecore.smarthome.ui.theme.Lucide.Video
+    IntegrationKind.V720 -> com.homecore.smarthome.ui.theme.Lucide.Video
+    IntegrationKind.PV_NOVATEK -> com.homecore.smarthome.ui.theme.Lucide.Video
 }
 
 /** Manage the ecosystems the standalone Local Hub talks to: add, pause, remove — with live health. */
@@ -93,14 +94,16 @@ fun IntegrationsScreen(vm: SmartHomeViewModel, arabic: Boolean, onBack: () -> Un
     var adding by remember { mutableStateOf<IntegrationKind?>(null) }
 
     Column(
-        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
+        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 24.dp, vertical = 28.dp),
     ) {
-        Column(Modifier.widthIn(max = 760.dp).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Column(Modifier.widthIn(max = 1020.dp).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, null) }
+                Box(Modifier.size(36.dp).clip(RoundedCornerShape(12.dp)).clickable(onClick = onBack), contentAlignment = Alignment.Center) {
+                    Icon(com.homecore.smarthome.ui.theme.Lucide.ArrowLeft, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                Spacer(Modifier.width(8.dp))
                 Column(Modifier.weight(1f)) {
-                    Text(if (arabic) "التكاملات" else "Integrations", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+                    Text(if (arabic) "التكاملات المحلية" else "Local Integrations", style = MaterialTheme.typography.headlineSmall)
                     Text(
                         if (arabic) "التطبيق هو المحور — يتحدث مع أجهزتك مباشرة، بدون سحابة ولا خادم."
                         else "The app is the hub — it talks to your devices directly. No cloud, no server.",
@@ -109,9 +112,9 @@ fun IntegrationsScreen(vm: SmartHomeViewModel, arabic: Boolean, onBack: () -> Un
                 }
             }
 
-            GlassPanel(Modifier.fillMaxWidth().clip(RoundedCornerShape(24.dp)).clickable { vm.selectTab(AppTab.DEVICES); onBack() }, tint = HomeColors.Cyan) {
+            GlassPanel(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).clickable { vm.selectTab(AppTab.DEVICES); onBack() }, borderColor = HomeColors.Cyan.copy(alpha = 0.3f), contentPadding = 18.dp) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Rounded.Radar, null, tint = HomeColors.Cyan)
+                    com.homecore.smarthome.ui.components.IconTile(com.homecore.smarthome.ui.theme.Lucide.Radar, HomeColors.Cyan, size = 36.dp, iconSize = 18.dp, radius = 10.dp)
                     Spacer(Modifier.width(12.dp))
                     Column(Modifier.weight(1f)) {
                         Text(if (arabic) "ابحث في شبكتي" else "Scan my network", fontWeight = FontWeight.SemiBold)
@@ -133,10 +136,9 @@ fun IntegrationsScreen(vm: SmartHomeViewModel, arabic: Boolean, onBack: () -> Un
             }
             list.forEach { st -> IntegrationRow(st, arabic, vm, onEdit = { editing = st.config }) }
 
-            Text(if (arabic) "إضافة" else "ADD", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold,
-                color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 8.dp))
+            com.homecore.smarthome.ui.components.SectionCaption(if (arabic) "إضافة تكامل" else "Add Integration", Modifier.padding(top = 12.dp))
             IntegrationKind.entries.forEach { k ->
-                GlassPanel(Modifier.fillMaxWidth().clip(RoundedCornerShape(24.dp)).clickable { adding = k }, contentPadding = 14.dp) {
+                GlassPanel(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).clickable { adding = k }, contentPadding = 14.dp) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         KindBadge(k)
                         Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
@@ -148,7 +150,7 @@ fun IntegrationsScreen(vm: SmartHomeViewModel, arabic: Boolean, onBack: () -> Un
                                 else -> k.blurb
                             }, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
-                        Icon(Icons.Rounded.Add, null, tint = k.color())
+                        Icon(com.homecore.smarthome.ui.theme.Lucide.Plus, null, Modifier.size(16.dp), tint = k.color())
                     }
                 }
             }
@@ -215,9 +217,7 @@ fun AddCameraFlow(vm: SmartHomeViewModel, arabic: Boolean, onDismiss: () -> Unit
 
 @Composable
 private fun KindBadge(k: IntegrationKind) {
-    Box(Modifier.size(40.dp).clip(CircleShape).background(k.color().copy(alpha = 0.2f)), contentAlignment = Alignment.Center) {
-        Icon(k.icon(), null, tint = k.color())
-    }
+    com.homecore.smarthome.ui.components.IconTile(k.icon(), k.color(), size = 40.dp, iconSize = 18.dp, radius = 12.dp)
 }
 
 @Composable
@@ -228,20 +228,23 @@ private fun IntegrationRow(st: IntegrationStatus, arabic: Boolean, vm: SmartHome
         is IntegrationHealth.Failed -> HomeColors.Coral to h.message
         IntegrationHealth.Stopped -> Color.Gray to (if (st.config.enabled) (if (arabic) "متوقف" else "Stopped") else (if (arabic) "موقوف مؤقتاً" else "Paused"))
     }
-    GlassPanel(Modifier.fillMaxWidth().clip(RoundedCornerShape(24.dp)).clickable(onClick = onEdit), tint = st.config.kind.color(), contentPadding = 14.dp) {
+    GlassPanel(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).clickable(onClick = onEdit), contentPadding = 16.dp) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             KindBadge(st.config.kind)
-            Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
-                Text(st.config.name, fontWeight = FontWeight.SemiBold, maxLines = 1)
-                Text("${st.config.host}:${st.config.port}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Column(Modifier.weight(1f).padding(horizontal = 14.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Box(Modifier.size(8.dp).clip(CircleShape).background(dot))
-                    Spacer(Modifier.width(6.dp))
-                    Text(label, style = MaterialTheme.typography.bodySmall, color = if (st.health is IntegrationHealth.Failed) HomeColors.Coral else MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2)
+                    Text(st.config.name, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold, maxLines = 1, modifier = Modifier.weight(1f, fill = false))
+                    Text("  ·  " + st.config.kind.name, fontFamily = com.homecore.smarthome.ui.theme.mono, fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+                }
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 2.dp)) {
+                    Text("${st.config.host}:${st.config.port}  ·  ", fontFamily = com.homecore.smarthome.ui.theme.mono, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+                    Text(label, fontFamily = com.homecore.smarthome.ui.theme.mono, fontSize = 12.sp, color = if (st.health is IntegrationHealth.Online) HomeColors.Mint else dot, maxLines = 2)
                 }
             }
             Switch(checked = st.config.enabled, onCheckedChange = { vm.setIntegrationEnabled(st.config.id, it) })
-            IconButton(onClick = { vm.removeIntegration(st.config.id) }) { Icon(Icons.Rounded.DeleteOutline, null) }
+            Box(Modifier.padding(start = 8.dp).size(36.dp).clip(RoundedCornerShape(8.dp)).clickable { vm.removeIntegration(st.config.id) }, contentAlignment = Alignment.Center) {
+                Icon(com.homecore.smarthome.ui.theme.Lucide.Trash2, if (arabic) "حذف" else "Remove", Modifier.size(16.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
         }
     }
 }
@@ -324,15 +327,10 @@ private fun CameraFields(
     snapshotPath: String, onSnapshotPath: (String) -> Unit,
 ) {
     Text(if (arabic) "البروتوكول" else "Protocol", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-    SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
-        CameraProtocol.entries.forEachIndexed { i, p ->
-            SegmentedButton(
-                selected = p == protocol, onClick = { onProtocol(p) },
-                shape = SegmentedButtonDefaults.itemShape(i, CameraProtocol.entries.size),
-                icon = {},
-            ) { Text(if (arabic && p == CameraProtocol.AUTO) "تلقائي" else if (p == CameraProtocol.SNAPSHOT) (if (arabic) "لقطة" else "Snap") else p.label, maxLines = 1, style = MaterialTheme.typography.labelSmall) }
-        }
-    }
+    com.homecore.smarthome.ui.components.SegmentedTabs(
+        items = CameraProtocol.entries, selected = protocol, onSelect = onProtocol,
+        label = { p -> if (arabic && p == CameraProtocol.AUTO) "تلقائي" else if (p == CameraProtocol.SNAPSHOT) (if (arabic) "لقطة" else "Snap") else p.label },
+    )
     Text(
         when (protocol) {
             CameraProtocol.AUTO -> if (arabic) "الأسهل: يكتشف الإعداد بنفسه." else "Easiest: figures the camera out by itself."

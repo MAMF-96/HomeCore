@@ -57,11 +57,16 @@ import com.homecore.smarthome.ui.components.GlassPanel
 import com.homecore.smarthome.ui.components.formatOne
 import com.homecore.smarthome.ui.components.visual
 import com.homecore.smarthome.ui.theme.HomeColors
+import com.homecore.smarthome.ui.theme.Lucide
+import com.homecore.smarthome.ui.components.CountText
+import com.homecore.smarthome.ui.components.PillButton
+import com.homecore.smarthome.ui.components.PillStyle
+import com.homecore.smarthome.ui.components.SegmentedTabs
 import kotlinx.coroutines.delay
 
 /** Time-aware greeting, indoor climate and one "what matters now" insight. */
 @Composable
-fun HomeHero(devices: List<SmartDevice>, arabic: Boolean, statusLine: String, statusIsError: Boolean) {
+fun HomeHero(devices: List<SmartDevice>, arabic: Boolean, statusLine: String, statusIsError: Boolean, expanded: Boolean = true) {
     var hour by remember { mutableStateOf(localHourMinute().first) }
     LaunchedEffect(Unit) { while (true) { delay(60_000); hour = localHourMinute().first } }
     val (greeting, glow) = when (hour) {
@@ -73,32 +78,42 @@ fun HomeHero(devices: List<SmartDevice>, arabic: Boolean, statusLine: String, st
     val temps = devices.mapNotNull { it.temperatureC ?: it.ambientTempC }
     val hums = devices.mapNotNull { it.humidityPercent?.toDouble() }
 
-    GlassPanel(Modifier.fillMaxWidth(), tint = glow, contentPadding = 20.dp) {
-        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) {
-                    Text(greeting, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        PulseDot(if (statusIsError) MaterialTheme.colorScheme.error else HomeColors.Mint)
-                        Spacer(Modifier.width(6.dp))
+    GlassPanel(Modifier.fillMaxWidth(), tint = glow, glowEnd = true, contentPadding = 24.dp) {
+        Column {
+            androidx.compose.foundation.layout.FlowRow(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+                itemVerticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column {
+                    Text(
+                        greeting, style = if (expanded) MaterialTheme.typography.headlineLarge else MaterialTheme.typography.headlineMedium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 4.dp)) {
+                        if (statusIsError) { PulseDot(MaterialTheme.colorScheme.error); Spacer(Modifier.width(6.dp)) }
                         Text(
-                            statusLine, style = MaterialTheme.typography.bodySmall, maxLines = 1,
+                            statusLine, style = MaterialTheme.typography.bodyMedium, maxLines = 1,
                             color = if (statusIsError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
                 }
-                if (temps.isNotEmpty()) ClimatePill(Icons.Rounded.Thermostat, "${formatOne(temps.average())}°", HomeColors.Coral)
-                if (hums.isNotEmpty()) { Spacer(Modifier.width(8.dp)); ClimatePill(Icons.Rounded.WaterDrop, "${hums.average().toInt()}%", HomeColors.Ice) }
+                Row(horizontalArrangement = Arrangement.spacedBy(16.dp), verticalAlignment = Alignment.CenterVertically) {
+                    if (temps.isNotEmpty()) ClimateReading(Lucide.Thermometer, "${formatOne(temps.average())}°", HomeColors.Coral)
+                    if (hums.isNotEmpty()) ClimateReading(Lucide.Droplets, "${hums.average().toInt()}%", HomeColors.Ice)
+                }
             }
             insight(devices, arabic, hour)?.let { tip ->
                 Row(
-                    Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(glow.copy(alpha = 0.10f)).padding(horizontal = 12.dp, vertical = 8.dp),
+                    Modifier.padding(top = 16.dp).fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(glow.copy(alpha = 0.10f))
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Icon(Icons.Rounded.AutoAwesome, null, tint = glow, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(8.dp))
+                    Icon(Lucide.Sparkles, null, tint = glow, modifier = Modifier.size(14.dp))
+                    Spacer(Modifier.width(10.dp))
                     AnimatedContent(tip, transitionSpec = { fadeIn() togetherWith fadeOut() }) {
-                        Text(it, style = MaterialTheme.typography.bodySmall)
+                        Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface)
                     }
                 }
             }
@@ -132,14 +147,11 @@ private fun PulseDot(color: Color) {
 }
 
 @Composable
-private fun ClimatePill(icon: ImageVector, value: String, color: Color) {
-    Row(
-        Modifier.clip(CircleShape).background(color.copy(alpha = 0.14f)).padding(horizontal = 10.dp, vertical = 6.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
+private fun ClimateReading(icon: ImageVector, value: String, color: Color) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
         Icon(icon, null, tint = color, modifier = Modifier.size(16.dp))
-        Spacer(Modifier.width(4.dp))
-        Text(value, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
+        Spacer(Modifier.width(6.dp))
+        Text(value, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold, color = color)
     }
 }
 
@@ -149,23 +161,28 @@ fun QuickScenes(scenes: List<SmartScene>, arabic: Boolean, onRun: (SmartScene) -
     if (scenes.isEmpty()) return
     var fired by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(fired) { if (fired != null) { delay(1200); fired = null } }
+    val outline = MaterialTheme.colorScheme.outline
     Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
         scenes.forEach { sc ->
             val (icon, color) = sc.visual()
             val active = fired == sc.id
+            val shape = RoundedCornerShape(12.dp)
             Row(
-                Modifier.clip(CircleShape)
-                    .background(Brush.horizontalGradient(listOf(color.copy(alpha = if (active) 0.55f else 0.22f), color.copy(alpha = 0.06f))))
-                    .border(1.dp, color.copy(alpha = if (active) 0.9f else 0.35f), CircleShape)
+                Modifier.clip(shape)
+                    .background(Brush.horizontalGradient(listOf(color.copy(alpha = if (active) 0.27f else 0.13f), Color.Transparent)))
+                    .border(1.dp, if (active) color else outline, shape)
                     .clickable { fired = sc.id; onRun(sc) }
-                    .padding(start = 6.dp, end = 16.dp, top = 6.dp, bottom = 6.dp),
+                    .padding(start = 12.dp, end = 14.dp, top = 8.dp, bottom = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Box(Modifier.size(30.dp).clip(CircleShape).background(color.copy(alpha = 0.3f)), contentAlignment = Alignment.Center) {
-                    Icon(icon, null, tint = color, modifier = Modifier.size(18.dp))
+                Box(Modifier.size(24.dp).clip(RoundedCornerShape(8.dp)).background(color.copy(alpha = 0.2f)), contentAlignment = Alignment.Center) {
+                    Icon(if (active) Lucide.Check else icon, null, tint = color, modifier = Modifier.size(14.dp))
                 }
-                Spacer(Modifier.width(8.dp))
-                Text(if (active) (if (arabic) "✓ تم" else "✓ Done") else sc.displayName(arabic), style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
+                Spacer(Modifier.width(10.dp))
+                Text(
+                    if (active) (if (arabic) "تم" else "Done") else sc.displayName(arabic),
+                    style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurface,
+                )
             }
         }
     }
@@ -174,44 +191,20 @@ fun QuickScenes(scenes: List<SmartScene>, arabic: Boolean, onRun: (SmartScene) -
 /** Room tabs that show at a glance how many things are on inside each room. */
 @Composable
 fun RoomTabs(all: List<SmartDevice>, selected: RoomId, arabic: Boolean, onSelect: (RoomId) -> Unit) {
-    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        RoomId.entries.filter { r -> r == RoomId.ALL || all.any { it.room == r } }.forEach { r ->
+    val rooms = RoomId.entries.filter { r -> r == RoomId.ALL || all.any { it.room == r } }
+    SegmentedTabs(
+        items = rooms, selected = selected, onSelect = onSelect,
+        label = { if (arabic) it.labelAr else it.labelEn },
+        trailing = { r, _ ->
             val inRoom = if (r == RoomId.ALL) all else all.filter { it.room == r }
             val on = inRoom.count { it.isOn && it.isControllable }
-            val sel = selected == r
-            val accent = MaterialTheme.colorScheme.primary
-            Row(
-                Modifier.clip(CircleShape)
-                    .background(if (sel) accent.copy(alpha = 0.22f) else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.05f))
-                    .border(1.dp, if (sel) accent.copy(alpha = 0.7f) else Color.Transparent, CircleShape)
-                    .clickable { onSelect(r) }
-                    .padding(horizontal = 14.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    if (arabic) r.labelAr else r.labelEn, style = MaterialTheme.typography.labelLarge,
-                    color = if (sel) accent else MaterialTheme.colorScheme.onSurface, fontWeight = if (sel) FontWeight.Bold else FontWeight.Medium,
-                )
-                if (on > 0) {
-                    Spacer(Modifier.width(6.dp))
-                    Box(Modifier.clip(CircleShape).background(HomeColors.Amber.copy(alpha = 0.25f)).padding(horizontal = 6.dp, vertical = 1.dp)) {
-                        Text("$on", style = MaterialTheme.typography.labelSmall, color = HomeColors.Amber, fontWeight = FontWeight.Bold)
-                    }
-                }
-            }
-        }
-    }
+            if (on > 0) CountText(on)
+        },
+    )
 }
 
 /** Big, friendly "turn everything here off" — the action people reach for when leaving a room. */
 @Composable
 fun RoomOffButton(count: Int, arabic: Boolean, onClick: () -> Unit) {
-    Row(
-        Modifier.clip(CircleShape).background(HomeColors.Coral.copy(alpha = 0.14f)).clickable(onClick = onClick).padding(horizontal = 12.dp, vertical = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Icon(Icons.Rounded.PowerSettingsNew, null, tint = HomeColors.Coral, modifier = Modifier.size(16.dp))
-        Spacer(Modifier.width(6.dp))
-        Text(if (arabic) "إطفاء $count" else "Turn off $count", style = MaterialTheme.typography.labelLarge, color = HomeColors.Coral)
-    }
+    PillButton(if (arabic) "إطفاء $count" else "Turn off $count", onClick = onClick, icon = Lucide.Power, style = PillStyle.Danger)
 }

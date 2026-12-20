@@ -22,12 +22,12 @@ import androidx.compose.material.icons.rounded.RecordVoiceOver
 import androidx.compose.material.icons.rounded.Speaker
 import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material.icons.rounded.Webhook
-import androidx.compose.material3.Button
+import com.homecore.smarthome.ui.components.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
+import com.homecore.smarthome.ui.components.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -42,6 +42,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.clickable
+import androidx.compose.ui.unit.sp
 import com.homecore.smarthome.platform.currentTimeMillis
 import com.homecore.smarthome.presentation.SmartHomeViewModel
 import com.homecore.smarthome.ui.components.GlassPanel
@@ -77,11 +79,19 @@ fun VoiceAssistantsScreen(vm: SmartHomeViewModel, arabic: Boolean, onBack: () ->
     val webhook by vm.webhookUrl.collectAsState()
     var url by remember(webhook) { mutableStateOf(webhook) }
 
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-        Column(Modifier.widthIn(max = 760.dp).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 24.dp, vertical = 28.dp)) {
+        Column(Modifier.widthIn(max = 1020.dp).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(16.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, s.back) }
-                Text(s.voiceAssistants, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+                Box(Modifier.size(36.dp).clip(androidx.compose.foundation.shape.RoundedCornerShape(12.dp)).clickable(onClick = onBack), contentAlignment = Alignment.Center) {
+                    Icon(com.homecore.smarthome.ui.theme.Lucide.ArrowLeft, s.back, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                Column(Modifier.padding(start = 8.dp)) {
+                    Text(s.voiceAssistants, style = MaterialTheme.typography.headlineSmall)
+                    Text(
+                        if (arabic) "إدارة منظومات المنزل الذكي المرتبطة ومزامنة قائمة الأجهزة." else "Manage linked smart home ecosystems and trigger device graph sync.",
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
             }
             AssistantKind.entries.forEach { kind ->
                 AssistantCard(status.getValue(kind), arabic, onLink = { vm.toggleAssistant(kind) }, onSync = { vm.syncAssistant(kind) }) {
@@ -110,35 +120,32 @@ fun VoiceAssistantsScreen(vm: SmartHomeViewModel, arabic: Boolean, onBack: () ->
 private fun AssistantCard(st: AssistantStatus, arabic: Boolean, onLink: () -> Unit, onSync: () -> Unit, extra: @Composable () -> Unit) {
     val s = LocalStrings.current
     val color = st.kind.color()
-    GlassPanel(Modifier.fillMaxWidth(), tint = if (st.linked) color else null) {
+    GlassPanel(Modifier.fillMaxWidth(), contentPadding = 20.dp) {
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Box(Modifier.size(44.dp).clip(CircleShape).background(color.copy(alpha = 0.2f)), contentAlignment = Alignment.Center) {
-                    Icon(st.kind.icon(), null, tint = color)
-                }
+                com.homecore.smarthome.ui.components.IconTile(st.kind.icon(), color)
                 Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
-                    Text(st.kind.title, fontWeight = FontWeight.SemiBold)
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Box(Modifier.size(8.dp).clip(CircleShape).background(if (st.linked) Color(0xFF5BE3A8) else Color.Gray))
-                        Text(
-                            " " + (if (st.linked) s.linked else s.notLinked) +
-                                (st.lastSyncMillis?.let { " · ${s.lastSync} ${((currentTimeMillis() - it) / 1000)}s" } ?: ""),
-                            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
+                    Text(st.kind.title, style = MaterialTheme.typography.titleMedium)
+                    st.lastSyncMillis?.let {
+                        Text("${s.lastSync} ${((currentTimeMillis() - it) / 1000)}s", fontFamily = com.homecore.smarthome.ui.theme.mono, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
+                Text(
+                    if (st.linked) s.linked else s.notLinked, style = MaterialTheme.typography.labelMedium,
+                    color = if (st.linked) Color(0xFF5BE3A8) else MaterialTheme.colorScheme.onSurfaceVariant,
+                )
                 if (st.busy) CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp)
             }
             st.lastMessage?.let { Text(it, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
             extra()
             Text(s.examples, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            st.kind.examples(arabic).forEach { Text("“$it”", style = MaterialTheme.typography.bodySmall) }
+            st.kind.examples(arabic).forEach { Text("“$it”", fontFamily = com.homecore.smarthome.ui.theme.mono, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurface) }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (st.linked) {
-                    OutlinedButton(onClick = onLink, enabled = !st.busy) { Icon(Icons.Rounded.LinkOff, null); Text(" ${s.unlink}") }
-                    Button(onClick = onSync, enabled = !st.busy) { Icon(Icons.Rounded.Sync, null); Text(" ${s.sync}") }
+                    com.homecore.smarthome.ui.components.PillButton(s.unlink, onClick = onLink, enabled = !st.busy, icon = com.homecore.smarthome.ui.theme.Lucide.Unlink2, style = com.homecore.smarthome.ui.components.PillStyle.Outline)
+                    com.homecore.smarthome.ui.components.PillButton(s.sync, onClick = onSync, enabled = !st.busy, icon = com.homecore.smarthome.ui.theme.Lucide.RefreshCw)
                 } else {
-                    Button(onClick = onLink, enabled = !st.busy) { Icon(Icons.Rounded.Link, null); Text(" ${s.link}") }
+                    com.homecore.smarthome.ui.components.PillButton(s.link, onClick = onLink, enabled = !st.busy, icon = com.homecore.smarthome.ui.theme.Lucide.Link2)
                 }
             }
         }

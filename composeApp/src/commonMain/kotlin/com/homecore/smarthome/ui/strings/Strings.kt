@@ -34,7 +34,7 @@ data class Strings(
 val EnStrings = Strings(
     appName = "HomeCore",
     home = "Home", scenes = "Scenes", devices = "Devices", settings = "Settings",
-    mockModeActive = "MOCK MODE ACTIVE", dismiss = "Dismiss",
+    mockModeActive = "Mock mode active", dismiss = "Dismiss",
     activeDevices = "Active", power = "Power", homePowered = "Home online", allOff = "All off",
     online = "Online", offline = "Offline", connecting = "Connecting…",
     on = "On", off = "Off",

@@ -7,63 +7,100 @@ import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import com.homecore.smarthome.ui.theme.HomeColors
 import com.homecore.smarthome.ui.theme.LocalGlass
+import kotlin.math.max
 
-/** Frosted translucent panel: tinted fill + hairline gradient border + rounded corners. */
+/**
+ * The reference design's `glass-surface` card: translucent slate panel (#0E1422 @ 68%), 1px white/10 hairline,
+ * rounded-2xl. [strong] is `glass-surface-strong` (88%); [tint] paints a soft radial glow from the top-start corner
+ * (the "device is on" wash); [borderColor] overrides the hairline (selection rings).
+ */
 @Composable
 fun GlassPanel(
     modifier: Modifier = Modifier,
-    shape: Shape = RoundedCornerShape(24.dp),
+    shape: Shape = RoundedCornerShape(16.dp),
     strong: Boolean = false,
     tint: Color? = null,
     contentPadding: Dp = 16.dp,
-    /** Dialogs float over busy content: use a near-opaque frosted surface for legibility. */
+    /** Dialogs float over busy content: use a near-opaque surface for legibility. */
     opaque: Boolean = false,
+    borderColor: Color? = null,
+    /** Paint [tint] as a blurred blob in the top-end corner instead (the greeting hero). */
+    glowEnd: Boolean = false,
     content: @Composable BoxScope.() -> Unit,
 ) {
     val glass = LocalGlass.current
-    val fill = if (opaque) androidx.compose.material3.MaterialTheme.colorScheme.surface.copy(alpha = 0.97f)
-        else if (strong) glass.fillStrong else glass.fill
+    val fill = when {
+        opaque -> MaterialTheme.colorScheme.surface.copy(alpha = 0.98f)
+        strong -> glass.fillStrong
+        else -> glass.fill
+    }
+    val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
     Box(
         modifier
             .clip(shape)
-            .background(if (tint != null) Brush.linearGradient(listOf(tint.copy(alpha = 0.22f), fill)) else Brush.linearGradient(listOf(fill, fill)))
-            .border(1.dp, Brush.linearGradient(listOf(glass.border.copy(alpha = glass.border.alpha * 1.8f), glass.border)), shape)
+            .background(fill)
+            .then(
+                if (tint != null && glowEnd) Modifier.drawBehind {
+                    val r = 150.dp.toPx()
+                    drawRect(
+                        Brush.radialGradient(
+                            listOf(tint.copy(alpha = 0.22f), tint.copy(alpha = 0.08f), Color.Transparent),
+                            center = Offset(if (rtl) r * 0.4f else size.width - r * 0.4f, r * 0.1f), radius = r,
+                        )
+                    )
+                } else if (tint != null) Modifier.drawBehind {
+                    val cx = if (rtl) size.width * 0.82f else size.width * 0.18f
+                    drawRect(
+                        Brush.radialGradient(
+                            listOf(tint.copy(alpha = 0.17f), Color.Transparent),
+                            center = Offset(cx, size.height * 0.18f),
+                            radius = max(size.width, size.height) * 0.75f,
+                        )
+                    )
+                } else Modifier,
+            )
+            .border(1.dp, borderColor ?: if (strong || opaque) glass.borderStrong else glass.border, shape)
             .padding(contentPadding),
         content = content,
     )
 }
 
-/** Gradient backdrop with soft blurred color blobs that the glass panels sit on. */
+/** Slate gradient backdrop with two faint coloured glows that the glass panels sit on. */
 @Composable
 fun AmbientBackground(content: @Composable BoxScope.() -> Unit) {
     val glass = LocalGlass.current
     Box(Modifier.fillMaxSize().background(glass.background)) {
-        Box(Modifier.fillMaxSize().blur(90.dp)) {
-            Box(
-                Modifier.fillMaxSize().background(
-                    Brush.radialGradient(listOf(HomeColors.Violet.copy(alpha = 0.22f), Color.Transparent), radius = 900f)
-                )
-            )
-            Box(
-                Modifier.fillMaxSize().background(
+        Box(
+            Modifier.fillMaxSize().drawBehind {
+                drawRect(
                     Brush.radialGradient(
-                        listOf(HomeColors.Cyan.copy(alpha = 0.14f), Color.Transparent),
-                        center = androidx.compose.ui.geometry.Offset(1400f, 1600f), radius = 1100f,
+                        listOf(HomeColors.Violet.copy(alpha = 0.10f), Color.Transparent),
+                        center = Offset(size.width, size.height), radius = max(size.width, size.height) * 0.6f,
                     )
                 )
-            )
-        }
+                drawRect(
+                    Brush.radialGradient(
+                        listOf(HomeColors.Cyan.copy(alpha = 0.05f), Color.Transparent),
+                        center = Offset(size.width * 0.35f, 0f), radius = max(size.width, size.height) * 0.5f,
+                    )
+                )
+            }
+        )
         content()
     }
 }

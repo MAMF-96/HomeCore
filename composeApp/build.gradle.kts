@@ -130,6 +130,12 @@ android {
     }
 }
 
+compose.resources {
+    // Bundled fonts (Plus Jakarta Sans, DM Sans, JetBrains Mono, IBM Plex Sans Arabic — all SIL OFL).
+    packageOfResClass = "com.homecore.smarthome.resources"
+    publicResClass = false
+}
+
 compose.desktop {
     application {
         mainClass = "com.homecore.smarthome.MainKt"
