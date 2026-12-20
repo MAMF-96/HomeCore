@@ -1,0 +1,50 @@
+package com.homecore.server.api
+
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+
+/**
+ * Removes credentials before anything leaves the server (REST, WebSocket, logs):
+ * - keys that look like secrets are dropped, at any depth. A key is normalised (lower case, `-` and `_` removed)
+ *   and dropped when it contains `password`, `passwd`, `secret`, `token`, `apikey`, `privatekey`, `credential` or
+ *   `authorization`, or equals `pass` or `pwd`;
+ * - `scheme://userinfo@host` in any string becomes `scheme://host`. Userinfo is matched greedily up to the LAST `@`
+ *   before whitespace, so passwords containing `@`, `?` or even `/` are removed too. The price (fail closed): in a
+ *   string like `http://cam/x?mail=a@b.c` everything between `://` and the `@` is dropped as well;
+ * - well-known credential query parameters (`?pwd=…`, `&token=…`, `;user=…`) have their value replaced by
+ *   `REDACTED`.
+ */
+object Redaction {
+    private val SECRET_KEY_PARTS = listOf(
+        "password", "passwd", "secret", "token", "apikey", "privatekey", "credential", "authorization",
+    )
+    private val SECRET_KEY_EXACT = setOf("pass", "pwd")
+
+    private val URL_USERINFO = Regex("""([A-Za-z][A-Za-z0-9+.\-]*://)[^\s]*@""")
+
+    private val QUERY_SECRET = Regex(
+        """(?i)([?&;](?:pwd|pass|passwd|password|psw|token|access_token|key|apikey|api_key|auth|sig|signature|user|usr|username|loginuse|loginpas)=)[^&#\s]*""",
+    )
+
+    fun string(value: String): String {
+        val noUserinfo = URL_USERINFO.replace(value) { it.groupValues[1] }
+        return QUERY_SECRET.replace(noUserinfo) { it.groupValues[1] + "REDACTED" }
+    }
+
+    fun isSecretKey(key: String): Boolean {
+        val normalised = key.lowercase().filter { it != '-' && it != '_' }
+        return normalised in SECRET_KEY_EXACT || SECRET_KEY_PARTS.any { normalised.contains(it) }
+    }
+
+    fun element(value: JsonElement): JsonElement = when (value) {
+        is JsonObject -> JsonObject(
+            value.entries
+                .filter { (key, _) -> !isSecretKey(key) }
+                .associate { (key, v) -> key to element(v) },
+        )
+        is JsonArray -> JsonArray(value.map { element(it) })
+        is JsonPrimitive -> if (value.isString) JsonPrimitive(string(value.content)) else value
+    }
+}

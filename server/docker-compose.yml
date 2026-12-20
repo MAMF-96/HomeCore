@@ -1,0 +1,28 @@
+# Run from the repository root:  docker compose -f server/docker-compose.yml up -d --build
+# Host networking is needed for LAN discovery (mDNS/SSDP/subnet scans see the real interfaces).
+# The first start writes the owner token to /data/owner_token.txt (it is not logged):
+#   docker compose -f server/docker-compose.yml exec homecore cat /data/owner_token.txt
+# Data lives in the named volume "homecore-data" (owned by uid 10001, the image user). To use a host directory
+# instead, run: mkdir -p data && sudo chown 10001 data && chmod 700 data, and mount ./data:/data.
+services:
+  homecore:
+    build:
+      context: ..
+      dockerfile: server/Dockerfile
+    image: homecore-server:latest
+    restart: unless-stopped
+    network_mode: host
+    environment:
+      HOMECORE_DATA: /data
+      HOMECORE_PORT: "8123"
+      HOMECORE_LOCATION_NAME: "Home"
+    volumes:
+      - homecore-data:/data
+    healthcheck:
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/8123 && printf 'GET /healthz HTTP/1.0\\r\\n\\r\\n' >&3 && head -n1 <&3 | grep -q ' 200 '"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
+volumes:
+  homecore-data:

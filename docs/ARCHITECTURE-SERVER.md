@@ -1,6 +1,6 @@
 # HomeCore: Server Architecture and Roadmap
 
-Status: design, not implemented. Produced by the ECC architect review of the current code.
+Status: M0.1, M0.2 and the core of M0.3 are implemented (see section 5 and `docs/SERVER.md`). Produced by the ECC architect review of the current code.
 
 ## 0. Current state
 
@@ -83,9 +83,9 @@ Migration adapters:
 Tests per phase: unit tests + simulator live tests (`tools/localhub-sim`: add fake MQTT/Hue/Sonos/Z-Wave JS/Cast/weather/HA) + `tools/server-e2e`.
 
 ### Phase 0: server foundation
-- **M0.1** Extract `:core` (behaviour identical, all targets build).
-- **M0.2** Entity layer + `LegacyIntegrationBridge` + `EntityToSmartDevice` (embedded hub on new layer behind a flag).
-- **M0.3** Headless `:server`: config loader, `/ws`, legacy REST facade, onboarding, users/tokens/QR pairing, JmDNS, SQLite recorder (history/logbook), Docker, systemd; runs existing integrations. Note: AP-mode cameras (V720/PV) need the server on the camera's Wi-Fi.
+- **M0.1** ✅ Done. Extract `:core` (behaviour identical, all targets build).
+- **M0.2** ✅ Done. Entity layer + `LegacyIntegrationBridge` + `EntityToSmartDevice` (embedded hub on new layer behind a flag).
+- **M0.3** Headless `:server`. Partly done: ✅ headless Local Hub on the entity layer with a file-backed `KeyValueStore`; ✅ `/api/websocket` (HA protocol: auth, get_states, get_services, call_service, subscribe/unsubscribe_events, ping, get_config); ✅ REST `/api/` (states, services, config) and `/healthz`; ✅ owner token printed once, SHA-256 hashes at rest, constant-time verify; ✅ `integrations.json`; ✅ credential redaction; ✅ Dockerfile and compose file; ✅ tests in CI. Still open: config loader for `homecore.yaml`, legacy `/api/v1` facade, onboarding, users/roles and QR pairing, JmDNS, SQLite recorder (history/logbook), systemd. Note: AP-mode cameras (V720/PV) need the server on the camera's Wi-Fi.
 - **M0.4** App connects: `HomeCoreServerRepository`, discovery + QR, secure token store, offline cache, reconnect, server settings page.
 
 ### Phase 1: automation

@@ -1,0 +1,11 @@
+.git
+.gradle
+.kotlin
+**/build
+node_modules
+composeApp/build
+iosApp
+local.properties
+**/data
+.env*
+!.env.example

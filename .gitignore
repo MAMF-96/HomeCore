@@ -18,3 +18,7 @@ iosApp/*.xcodeproj/xcuserdata/
 iosApp/*.xcodeproj/project.xcworkspace/xcuserdata/
 iosApp/build/
 iosApp/DerivedData/
+
+# HomeCore server runtime data (tokens, state)
+/data/
+/server/data/
