@@ -1,10 +1,12 @@
 package com.homecore.server
 
+import com.homecore.smarthome.automation.HomeLocation
 import java.nio.file.Path
 import java.nio.file.Paths
 
 /** Runtime settings, read from the environment (`HOMECORE_DATA`, `HOMECORE_HOST`, `HOMECORE_PORT`, `HOMECORE_LOCATION_NAME`, `HOMECORE_MDNS`,
- * `HOMECORE_RECORDER_KEEP_DAYS`, `HOMECORE_PUBLIC_HOST`, `HOMECORE_TRUSTED_PROXIES`). */
+ * `HOMECORE_RECORDER_KEEP_DAYS`, `HOMECORE_PUBLIC_HOST`, `HOMECORE_TRUSTED_PROXIES`, `HOMECORE_LATITUDE`, `HOMECORE_LONGITUDE`,
+ * `HOMECORE_ELEVATION`, `HOMECORE_TIME_ZONE`). */
 data class ServerConfig(
     val dataDir: Path,
     val host: String,
@@ -18,6 +20,8 @@ data class ServerConfig(
     val publicHost: String? = null,
     /** Proxies whose `X-Forwarded-For` is believed (`HOMECORE_TRUSTED_PROXIES`, comma list of IPs). Loopback always is. */
     val trustedProxies: Set<String> = emptySet(),
+    /** Default home location for sun triggers and the automation time zone (until changed with `config/core/update`). */
+    val location: HomeLocation = HomeLocation(),
 ) {
     val integrationsFile: Path get() = dataDir.resolve("integrations.json")
     val databaseFile: Path get() = dataDir.resolve("homecore.db")
@@ -37,6 +41,12 @@ data class ServerConfig(
                 ?.split(',')?.map { it.trim() }?.filter { it.isNotEmpty() }
                 ?.let { com.homecore.server.api.ClientAddress.validateTrustedProxies(it) }
                 .orEmpty(),
+            location = HomeLocation(
+                latitude = env.nonBlank("HOMECORE_LATITUDE")?.toDoubleOrNull()?.takeIf { it in -90.0..90.0 },
+                longitude = env.nonBlank("HOMECORE_LONGITUDE")?.toDoubleOrNull()?.takeIf { it in -180.0..180.0 },
+                elevation = env.nonBlank("HOMECORE_ELEVATION")?.toDoubleOrNull() ?: 0.0,
+                timeZone = env.nonBlank("HOMECORE_TIME_ZONE"),
+            ),
         )
 
         private fun Map<String, String>.nonBlank(key: String): String? = this[key]?.trim()?.takeIf { it.isNotEmpty() }

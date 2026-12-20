@@ -6,6 +6,7 @@ import com.homecore.server.api.BEARER_PROVIDER
 import com.homecore.server.api.authRoutes
 import com.homecore.server.api.healthRoutes
 import com.homecore.server.api.restApi
+import com.homecore.server.api.webhookRoutes
 import com.homecore.server.api.webSocketApi
 import io.ktor.http.HttpStatusCode
 import io.ktor.server.application.Application
@@ -55,5 +56,6 @@ fun Application.homecoreModule(ctx: ServerContext) {
         authRoutes(ctx)
         webSocketApi(ctx)
         restApi(ctx)
+        webhookRoutes(ctx)
     }
 }

@@ -8,6 +8,7 @@ import com.homecore.server.auth.SetupCode
 import com.homecore.server.auth.TokenStore
 import com.homecore.server.discovery.LanAddress
 import com.homecore.server.recorder.Recorder
+import com.homecore.smarthome.automation.AutomationSystem
 import com.homecore.smarthome.repository.LocalHubRepository
 import com.homecore.smarthome.entity.Context
 import com.homecore.smarthome.entity.EntityRuntime
@@ -43,6 +44,8 @@ class ServerContext(
     val recorder: Recorder? = null,
     /** The headless Local Hub, for the admin integration commands; null when the server runs without one (tests). */
     val hub: LocalHubRepository? = null,
+    /** Automations, scripts, scenes, blueprints and helpers (normally the hub's); null answers `not_supported`. */
+    val automation: AutomationSystem? = hub?.automationSystem,
     /** Port advertised in pairing payloads. */
     val port: Int = ServerConfig.DEFAULT_PORT,
     /** Host advertised in pairing payloads (`HOMECORE_PUBLIC_HOST`); null = the LAN address of this machine. */
@@ -75,6 +78,9 @@ class ServerContext(
     /** `/api/pairing/claim` attempts per client address, plus a global cap on failed claims against distributed guessing. */
     val pairingLimiter = RateLimiter(maxAttempts = 5, windowMillis = 60_000)
     val pairingGlobalLimiter = RateLimiter(maxAttempts = 30, windowMillis = 60_000)
+
+    /** Unauthenticated `/api/webhook/{id}` requests per client address. */
+    val webhookLimiter = RateLimiter(maxAttempts = 60, windowMillis = 60_000)
 
     /** WebSocket sessions that connected but have not authenticated yet (capped by [MAX_PRE_AUTH_SESSIONS]). */
     val preAuthSessions = AtomicInteger(0)

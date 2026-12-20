@@ -1,6 +1,6 @@
 # HomeCore: Server Architecture and Roadmap
 
-Status: M0.1 and M0.2 are implemented, M0.3 mostly, M0.4 in part (see section 5 and `docs/SERVER.md`). Produced by the ECC architect review of the current code.
+Status: M0.1 and M0.2 are implemented, M0.3 mostly, M0.4 in part, Phase 1 (M1.1-M1.4) mostly (see section 5, `docs/SERVER.md` and `docs/AUTOMATIONS.md`). Produced by the ECC architect review of the current code.
 
 ## 0. Current state
 
@@ -89,6 +89,7 @@ Tests per phase: unit tests + simulator live tests (`tools/localhub-sim`: add fa
 - **M0.4** App connects. Partly done: ✅ `ServerSmartHomeRepository` in `:core` (`BackendType.HOMECORE_SERVER`; WebSocket auth, registries, `subscribe_entities`, `call_service`, reconnect with back-off) behind `DynamicSmartHomeRepository`; ✅ Settings → HomeCore Server (host/port, token or pairing code / `homecore://pair` text, persisted); ✅ mDNS discovery on desktop (JmDNS). Still open: QR scanning, mDNS on Android (NSD) and iOS (NWBrowser), secure token store (Keystore/Keychain; the token is in app settings today), offline cache, scenes/automations over the server, camera streams through the server.
 
 ### Phase 1: automation
+Status: ✅ engine in `:core` (`automation/`, `template/`, `yaml/`), running in the Local Hub (entity layer on) and in `:server`; see `docs/AUTOMATIONS.md`. ✅ Jinja subset with sandbox limits and `render_template` (WS, one-shot); ✅ triggers state, numeric_state, time, time_pattern, sun (NOAA, local), event, start/shutdown, template, webhook, device-as-state; ✅ conditions and all listed actions except `notify` as an action type (`notify.notify` is a service); ✅ run modes, traces (5 per item, `trace/*` WS); ✅ scripts, scenes (capture/apply/create), helpers (input_*, counter, timer, schedule, template sensor/binary_sensor, utility_meter, derivative, min_max, threshold); ✅ blueprints (`!input`, YAML import, 3 built-ins); ✅ persistence through `KeyValueStore`; ✅ WS/REST config CRUD (admin writes); ✅ the app's rules migrated into the engine (`LegacyAutomationMigration`). Open: zone, mqtt, tag/device triggers, `response_variable`, `group` helper, blueprint import by URL and input forms, 10 built-in blueprints, Developer Tools tab, M1.5 editor (the app's editor is unchanged; HA-config automations show as read-only rules).
 - **M1.1** Template engine (documented Jinja subset) + `render_template` + Developer Tools tab.
 - **M1.2** Engine: triggers time, time_pattern, sun (local NOAA calc), zone, state (from/to/for/attribute), numeric_state, event, webhook, mqtt, template, start, device/tag; conditions incl. and/or/not; actions service, delay, wait_template, wait_for_trigger, choose, if/then/else, repeat, parallel, sequence, variables, stop, event, scene, notify; run modes; traces.
 - **M1.3** Scripts, scenes (capture/apply), helpers (input_*, timer, counter, schedule, template, group).

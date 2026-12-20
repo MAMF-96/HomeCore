@@ -23,6 +23,22 @@ object ClientAddress {
         return chain.first()
     }
 
+    /**
+     * Whether the request counts as LAN-local (for `local_only` webhooks). A direct peer is judged by its own address.
+     * A request from a loopback address or a trusted proxy is local only when its `X-Forwarded-For` header is present,
+     * well formed, and names a LAN client: a missing or malformed header from a proxy is never local. The forwarded
+     * address is not trusted for anything else (rate limits use [resolve]).
+     */
+    fun isLocal(peer: String, forwardedFor: String?, trustedProxies: Set<String>): Boolean {
+        val trusted = trustedProxies.mapTo(HashSet()) { canonical(it) }
+        val me = canonical(peer)
+        if (!(isLoopback(me) || me in trusted)) return isLanAddress(me)
+        if (forwardedFor == null) return false
+        val chain = forwardedFor.split(',').map { canonical(it.trim()) }
+        if (chain.any { !isIpLiteral(it) }) return false
+        return isLanAddress(resolve(peer, forwardedFor, trustedProxies))
+    }
+
     /** Trusted-proxy entries must be IP literals; anything else is a configuration error. */
     fun validateTrustedProxies(values: Collection<String>): Set<String> {
         val bad = values.filter { !isIpLiteral(it) }

@@ -55,7 +55,7 @@ fun main() {
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     val http = HttpClient(CIO)
     // Headless: no UI, so notifications are dropped (they are still logged by the hub's DebugLogger).
-    val hub = LocalHubRepository(scope, DebugLogger(), HeadlessPreferences(store), http, useEntityLayer = true) { }
+    val hub = LocalHubRepository(scope, DebugLogger(), HeadlessPreferences(store), http, useEntityLayer = true, automationLocation = config.location) { }
     val entities = requireNotNull(hub.entityRuntime) { "The server needs the entity layer" }
 
     // Started before the hub connects, so the first states of every integration are recorded.
@@ -78,7 +78,7 @@ fun main() {
 
     val ctx = ServerContext(
         entities, auth, config.locationName,
-        recorder = recorder, hub = hub, port = config.port, publicHost = config.publicHost,
+        recorder = recorder, hub = hub, automation = hub.automationSystem, port = config.port, publicHost = config.publicHost,
         trustedProxies = config.trustedProxies, setupCode = setupCode,
     )
     val server = embeddedServer(Netty, port = config.port, host = config.host) { homecoreModule(ctx) }

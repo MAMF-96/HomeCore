@@ -19,6 +19,8 @@ HOMECORE_DATA=./data server/build/install/server/bin/server
 | `HOMECORE_MDNS` | on | `0`/`false`/`off` stops advertising `_homecore._tcp` over mDNS |
 | `HOMECORE_RECORDER_KEEP_DAYS` | `10` | Days of history kept in `data/homecore.db`; `0` disables the recorder |
 | `HOMECORE_PUBLIC_HOST` | this machine's LAN address | Host written into pairing QR payloads (set it when the server sits behind NAT or a proxy). The `Host` header of a request is never used |
+| `HOMECORE_LATITUDE` / `HOMECORE_LONGITUDE` / `HOMECORE_ELEVATION` | unset / unset / `0` | Default home location for sun triggers, conditions and `sun.sun` (until set with `config/core/update`) |
+| `HOMECORE_TIME_ZONE` | system zone | IANA zone the automation engine uses for times (`Europe/Amsterdam`) |
 | `HOMECORE_TRUSTED_PROXIES` | empty | Comma list of proxy IPs whose `X-Forwarded-For` is believed for rate limits. Loopback is always believed; the rightmost address that is not a listed proxy counts as the client |
 
 `GET /healthz` answers `{"status":"ok","version":"…"}` without authentication.
@@ -192,10 +194,11 @@ replies `auth_ok` or `auth_invalid` and closes on failure.
 Commands: `get_states`, `get_services`, `call_service` (`domain`, `service`, `service_data`, `target`),
 `subscribe_events` (`event_type` optional), `subscribe_entities` (`entity_ids` optional), `unsubscribe_events`
 (`subscription`, also ends `subscribe_entities`), `ping`, `get_config`, `auth/current_user`,
-`auth/long_lived_access_token`, `history/history_during_period`, `config/{area,device,entity}_registry/list`; admin only:
-`homecore/integrations/list|upsert|remove`, `homecore/users/list|create`.
+`auth/long_lived_access_token`, `history/history_during_period`, `config/{area,device,entity}_registry/list`, the
+automation commands below; admin only: `homecore/integrations/list|upsert|remove`, `homecore/users/list|create`.
 Errors come back as `{"id":…,"type":"result","success":false,"error":{"code":"…","message":"…"}}` with codes
-`invalid_format`, `unknown_command`, `not_found`, `service_failed`, `unauthorized`, `not_supported`, `unknown_error`.
+`invalid_format`, `unknown_command`, `not_found`, `service_failed`, `unauthorized`, `not_supported`, `template_error`,
+`unknown_error`.
 
 `subscribe_entities` uses HA's compressed format: first `{"a":{entity_id:{"s","a","c","lc","lu"}}}`, then events with
 `c` (`{entity_id:{"+":{changed s/a/c/lc/lu},"-":{"a":[removed attribute keys]}}}`), `a` (new entities) and `r`
@@ -203,6 +206,44 @@ Errors come back as `{"id":…,"type":"result","success":false,"error":{"code":"
 
 Device registry entries carry HomeCore extensions (`hc_legacy_type`, `hc_protocol`, `hc_address`, `hc_name_ar`) that
 the app uses to rebuild its device cards.
+
+### Automations, scripts, scenes, blueprints and helpers
+
+The engine and the config format are described in `docs/AUTOMATIONS.md`. Lists and helper reads are open to every
+user; configs and traces (`*/config/get`, `automation/config`, `script/config`, `trace/*`) show the home's actions and
+data, so they need an admin too. Writes, reloads, `render_template` and `config/core/update` need an admin
+(`unauthorized` otherwise). Trace output is run through the credential redaction.
+
+```text
+> {"id":20,"type":"config/automation/config/set","automation_id":"hall","config":{"alias":"Hall","triggers":[…],"actions":[…]}}
+< {"id":20,"type":"result","success":true,"result":{"result":"ok","entity_id":"automation.hall"}}
+> {"id":21,"type":"config/automation/config/get","automation_id":"hall"}       # the stored config
+> {"id":22,"type":"automation/config","entity_id":"automation.hall"}          # {"config":{…}} (HA)
+> {"id":23,"type":"config/automation/list"}                                    # id, entity_id, alias, source, state, last_triggered, error
+> {"id":24,"type":"automation/trace/list","item_id":"hall"}                    # last 5 runs (also trace/list with domain)
+> {"id":25,"type":"trace/get","domain":"automation","item_id":"hall","run_id":"…"}
+> {"id":26,"type":"input_boolean/create","name":"Guest mode"}                 # helpers: <type>/list|create|update|delete
+> {"id":27,"type":"counter/update","counter_id":"visits","step":2}
+> {"id":28,"type":"render_template","template":"{{ states('sun.sun') }}"}   # {"result":…,"listeners":{all,entities,domains,time}}
+```
+
+| Commands | Notes |
+|---|---|
+| `config/automation/config/get\|set\|delete`, `config/automation/list`, `automation/config`, `automation/reload` | `config` may be an object or YAML text; configs are validated (blueprints resolved) before they are stored; `legacy_*` automations (the app's rules) are read-only |
+| `trace/list` (`domain`, `item_id` optional), `trace/get`, `automation/trace/list\|get` | admin only; traces are kept in memory, 5 per automation/script, at most 1000 steps each (`truncated` says when steps were dropped) |
+| `config/script/config/get\|set\|delete`, `config/script/list`, `script/config`, `script/reload` | |
+| `config/scene/config/get\|set\|delete`, `config/scene/list`, `scene/reload`, `scene/capture` (`entity_ids`) | `scene/capture` returns the current states in scene format |
+| `blueprint/list` (`domain`), `blueprint/import` (`yaml`, `path`, `overwrite`), `blueprint/save`, `blueprint/delete` | no URL import; a blueprint in use cannot be deleted |
+| `<type>/list\|create\|update\|delete` for `input_boolean`, `input_number`, `input_select`, `input_text`, `input_datetime`, `input_button`, `counter`, `timer`, `schedule`, `template`, `utility_meter`, `derivative`, `min_max`, `threshold` | `update`/`delete` take `<type>_id` |
+| `render_template` (`template`, `variables`) | one-shot answer (no subscription) |
+| `config/core/update` (`latitude`, `longitude`, `elevation`, `time_zone`), `homecore/automation/location` | persisted; sun triggers are re-armed |
+
+REST, as in HA: `GET|POST|DELETE /api/config/{automation,script,scene}/config/{id}` (all need an admin).
+`/api/webhook/{webhook_id}` (GET/HEAD/POST/PUT, **no authentication**, 60 requests a minute per client) feeds
+`webhook` triggers with the JSON body (`trigger.json`), form data (`trigger.data`) and query (`trigger.query`). It always
+answers `200` so ids cannot be probed; triggers with `local_only: true` (the default) only fire for LAN requests. A direct
+peer is judged by its own address. A request from loopback or a `HOMECORE_TRUSTED_PROXIES` proxy is local only when its
+`X-Forwarded-For` header is present, well formed, and names a LAN client; a missing or malformed header is not local.
 
 ### Integrations from the WebSocket (admin)
 

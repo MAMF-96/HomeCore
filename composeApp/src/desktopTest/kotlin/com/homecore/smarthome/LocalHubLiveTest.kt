@@ -79,7 +79,8 @@ class LocalHubLiveTest {
             val http = HttpClient(CIO) { expectSuccess = false; install(HttpTimeout) { requestTimeoutMillis = 6_000 } }
             val prefs = java.util.prefs.Preferences.userRoot().node("homecore-livetest-entity-${System.nanoTime()}")
             try {
-                val hub = LocalHubRepository(scope, DebugLogger(), SettingsPreferencesStorage(PreferencesSettings(prefs)), http, useEntityLayer = true) {}
+                val notifications = java.util.concurrent.CopyOnWriteArrayList<String>()
+                val hub = LocalHubRepository(scope, DebugLogger(), SettingsPreferencesStorage(PreferencesSettings(prefs)), http, useEntityLayer = true) { notifications += it }
                 val rt = assertNotNull(hub.entityRuntime)
                 hub.connect()
                 hub.addIntegration(IntegrationConfig("", IntegrationKind.MQTT, "Broker", "127.0.0.1"))
@@ -99,6 +100,35 @@ class LocalHubLiveTest {
                 rt.services.call("light", "turn_off", buildJsonObject { put("entity_id", "light.kitchen_bulb") }).getOrThrow()
                 withTimeout(15_000) { hub.entities.first { it["light.kitchen_bulb"]?.state == "off" } }
                 println("✓ light.turn_off service call")
+
+                // Phase 1: a YAML automation and a migrated app rule both run on the automation engine.
+                val sys = assertNotNull(hub.automationSystem)
+                sys.automations.save("dim_on_event", com.homecore.smarthome.yaml.Yaml.parse(
+                    """
+                    alias: Bulb on at 60 %
+                    triggers: [{trigger: event, event_type: live_test_go}]
+                    actions:
+                      - action: light.turn_on
+                        target: {entity_id: light.kitchen_bulb}
+                        data: {brightness_pct: 60}
+                    """.trimIndent()
+                ) as kotlinx.serialization.json.JsonObject)
+                hub.saveAutomation(AutomationRule(
+                    id = "live_rule", name = "Bulb off → notify",
+                    triggers = listOf(AutomationTrigger.State(bulb.id, on = false)),
+                    actions = listOf(AutomationAction.Notify("bulb went off")),
+                )).getOrThrow()
+                withTimeout(5_000) { sys.automations.instances.first { "legacy_live_rule" in it && "dim_on_event" in it } }
+                withTimeout(5_000) { hub.automations.first { l -> l.any { it.id == "dim_on_event" && it.readOnlyReason != null } } }
+                rt.bus.fire("live_test_go")
+                withTimeout(15_000) {
+                    hub.entities.first { m -> m["light.kitchen_bulb"]?.let { it.state == "on" && it.attributes["brightness"]?.jsonPrimitive?.int == 153 } == true }
+                }
+                println("✓ YAML automation: event → light.turn_on 60 % (153/255)")
+                rt.services.call("light", "turn_off", buildJsonObject { put("entity_id", "light.kitchen_bulb") }).getOrThrow()
+                withTimeout(15_000) { while ("bulb went off" !in notifications) kotlinx.coroutines.delay(50) }
+                withTimeout(5_000) { hub.automations.first { l -> l.any { it.id == "live_rule" && it.lastTriggeredMillis != null } } }
+                println("✓ migrated app rule fired on the new engine (notify)")
 
                 hub.disconnect()
                 withTimeout(5_000) { hub.entities.first { it.isEmpty() } }

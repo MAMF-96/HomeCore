@@ -113,6 +113,8 @@ private fun Route.restRoutes(ctx: ServerContext) {
         call.respondJson(HttpStatusCode.OK, configJson(ctx))
     }
 
+    automationConfigRoutes(ctx)
+
     get("/history/period") { historyPeriod(ctx, null) }
     get("/history/period/{start}") { historyPeriod(ctx, call.parameters["start"]) }
 

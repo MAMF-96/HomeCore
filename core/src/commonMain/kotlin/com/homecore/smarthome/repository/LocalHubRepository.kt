@@ -1,6 +1,12 @@
 package com.homecore.smarthome.repository
 
 import com.homecore.smarthome.automation.AutomationEngine
+import com.homecore.smarthome.automation.AutomationLog
+import com.homecore.smarthome.automation.AutomationSystem
+import com.homecore.smarthome.automation.ExternalScene
+import com.homecore.smarthome.automation.HomeLocation
+import com.homecore.smarthome.automation.LegacyAutomationMigration
+import com.homecore.smarthome.entity.ServiceHandler
 import com.homecore.smarthome.debug.DebugLogger
 import com.homecore.smarthome.debug.LogChannel
 import com.homecore.smarthome.debug.LogDirection
@@ -48,6 +54,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.debounce
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
@@ -56,6 +64,8 @@ import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.job
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
@@ -70,8 +80,11 @@ import kotlin.random.Random
  * With [useEntityLayer] (off by default) the integrations also run on the entity layer
  * ([EntityRuntime] + [LegacyIntegrationBridge]): [entities] is filled, [devices] is projected from the
  * entities and commands go through the standard services (`light.turn_on`, `climate.set_temperature`…).
+ * Automations then run on the Home Assistant-compatible [AutomationSystem]: the app's rules are
+ * migrated into it ([LegacyAutomationMigration], source `legacy`) next to YAML automations,
+ * scripts, scenes and helpers created through the server/WebSocket API.
  */
-@OptIn(ExperimentalCoroutinesApi::class)
+@OptIn(ExperimentalCoroutinesApi::class, FlowPreview::class)
 class LocalHubRepository(
     private val scope: CoroutineScope,
     private val logger: DebugLogger,
@@ -79,6 +92,8 @@ class LocalHubRepository(
     private val http: HttpClient,
     /** Run the hub on the entity layer (Phase 0 preview; off by default). */
     private val useEntityLayer: Boolean = false,
+    /** Home location for sun triggers/conditions until one is saved (`config/core/update`); entity mode only. */
+    automationLocation: HomeLocation = HomeLocation(),
     private val notify: (String) -> Unit,
 ) : SmartHomeRepository {
 
@@ -112,7 +127,49 @@ class LocalHubRepository(
     }.stateIn(scope, SharingStarted.Eagerly, emptyList())
 
     override val scenes: StateFlow<List<SmartScene>> = state.map { it.scenes }.stateIn(scope, SharingStarted.Eagerly, state.value.scenes)
-    override val automations: StateFlow<List<AutomationRule>> = state.map { it.automations }.stateIn(scope, SharingStarted.Eagerly, state.value.automations)
+
+    /**
+     * Automation engine (entity mode only): runs the migrated app rules plus HA-style automations,
+     * scripts, scenes and helpers. Persists in the same storage as the hub state.
+     */
+    val automationSystem: AutomationSystem? = entityRuntime?.let { rt ->
+        AutomationSystem(
+            runtime = rt,
+            store = storage.asKeyValueStore(),
+            defaultLocation = automationLocation,
+            log = { l -> logger.log(LogChannel.SYSTEM, LogDirection.INFO, "${if (l.level == AutomationLog.Level.INFO) "" else "${l.level}: "}${l.message}", source = source) },
+            notify = { title, msg ->
+                val text = listOfNotNull(title, msg).joinToString(": ")
+                logger.log(LogChannel.SYSTEM, LogDirection.INFO, "🔔 $text", source = source)
+                notify(text)
+            },
+        )
+    }
+
+    override val automations: StateFlow<List<AutomationRule>> = automationSystem?.let { sys ->
+        combine(state, sys.automations.instances, entityRuntime!!.states.states) { st, instances, states ->
+            val legacy = st.automations.map { r ->
+                val inst = instances[LegacyAutomationMigration.idOf(r.id)]
+                val last = inst?.let { states[it.entityId]?.attributes?.get("last_triggered") as? kotlinx.serialization.json.JsonPrimitive }
+                    ?.takeIf { it.isString }?.content?.let { runCatching { kotlinx.datetime.Instant.parse(it).toEpochMilliseconds() }.getOrNull() }
+                r.copy(lastTriggeredMillis = last ?: r.lastTriggeredMillis)
+            }
+            val legacyIds = st.automations.map { LegacyAutomationMigration.idOf(it.id) }.toSet()
+            legacy + instances.values.filter { it.id !in legacyIds && it.source != LegacyAutomationMigration.SOURCE }.map { inst ->
+                val s = states[inst.entityId]
+                val last = (s?.attributes?.get("last_triggered") as? kotlinx.serialization.json.JsonPrimitive)?.takeIf { it.isString }?.content
+                AutomationRule(
+                    id = inst.id,
+                    name = inst.config?.alias ?: (s?.attributes?.get("friendly_name") as? kotlinx.serialization.json.JsonPrimitive)?.content ?: inst.id,
+                    triggers = emptyList(),
+                    actions = emptyList(),
+                    enabled = inst.enabled,
+                    lastTriggeredMillis = last?.let { runCatching { kotlinx.datetime.Instant.parse(it).toEpochMilliseconds() }.getOrNull() },
+                    readOnlyReason = inst.error?.let { "Invalid configuration: $it" } ?: "YAML automation: edit it in the automation editor of the server API",
+                )
+            }
+        }.stateIn(scope, SharingStarted.Eagerly, state.value.automations)
+    } ?: state.map { it.automations }.stateIn(scope, SharingStarted.Eagerly, state.value.automations)
 
     /** Health of every configured integration (stopped ones included) for the Integrations screen. */
     val integrations: StateFlow<List<IntegrationStatus>> = combine(
@@ -156,12 +213,17 @@ class LocalHubRepository(
         val hs = CoroutineScope(scope.coroutineContext + SupervisorJob(scope.coroutineContext.job)).also { hubScope = it }
         active.value = true
         state.value.integrations.filter { it.enabled }.forEach { startIntegration(it, hs) }
-        engine.start()
+        val sys = automationSystem
+        if (sys != null) {
+            syncLegacyAutomations(sys, hs)
+            sys.start(hs)
+        } else engine.start()
         logger.log(LogChannel.SYSTEM, LogDirection.INFO, "Local hub online · ${running.value.size} integrations", source = source)
     }
 
     override suspend fun disconnect() = lifecycle.withLock {
         engine.stop()
+        automationSystem?.stop()
         running.value.values.forEach { it.stop() }
         running.value = emptyMap()
         hubScope?.cancel(); hubScope = null
@@ -251,7 +313,14 @@ class LocalHubRepository(
     }
 
     override suspend fun setAutomationEnabled(ruleId: String, enabled: Boolean): Result<Unit> = runCatching {
+        val sys = automationSystem
+        if (sys != null && state.value.automations.none { it.id == ruleId }) {
+            sys.automations.instance(ruleId) ?: throw CommandFailedException("Unknown automation")
+            sys.automations.setEnabled(ruleId, enabled)
+            return@runCatching
+        }
         mutate { s -> s.copy(automations = s.automations.map { if (it.id == ruleId) it.copy(enabled = enabled) else it }) }
+        sys?.automations?.setEnabled(LegacyAutomationMigration.idOf(ruleId), enabled)
     }
 
     override suspend fun saveAutomation(rule: AutomationRule): Result<Unit> = runCatching {
@@ -259,10 +328,60 @@ class LocalHubRepository(
     }
 
     override suspend fun deleteAutomation(ruleId: String): Result<Unit> = runCatching {
+        val sys = automationSystem
+        if (sys != null && state.value.automations.none { it.id == ruleId }) {
+            sys.automations.delete(ruleId)
+            return@runCatching
+        }
         mutate { s -> s.copy(automations = s.automations.filterNot { it.id == ruleId }) }
     }
 
-    override suspend fun triggerAutomation(ruleId: String): Result<Unit> = runCatching { engine.runNow(ruleId) }
+    override suspend fun triggerAutomation(ruleId: String): Result<Unit> = runCatching {
+        val sys = automationSystem ?: return@runCatching engine.runNow(ruleId)
+        val id = if (state.value.automations.any { it.id == ruleId }) LegacyAutomationMigration.idOf(ruleId) else ruleId
+        if (!sys.automations.trigger(id)) throw CommandFailedException("Unknown automation")
+    }
+
+    // ------------------------------------------------------------------ automation engine (entity mode)
+
+    /**
+     * Keeps the engine in step with the app's rules and scenes: legacy scenes become `scene.*`
+     * entities, legacy rules are converted (re-run when the entity registry changes so devices
+     * seen later resolve) and their enabled flag is applied. Also registers
+     * `homecore.device_command` / `homecore.run_scene` for commands that have no entity yet.
+     */
+    private fun syncLegacyAutomations(sys: AutomationSystem, hs: CoroutineScope) {
+        val rt = entityRuntime ?: return
+        rt.services.register("homecore", "device_command", ServiceHandler { call ->
+            sendCommand(LegacyAutomationMigration.decodeCommand(call.data)).getOrThrow()
+        })
+        rt.services.register("homecore", "run_scene", ServiceHandler { call ->
+            val id = (call.data["scene_id"] as? kotlinx.serialization.json.JsonPrimitive)?.content ?: throw IllegalArgumentException("scene_id is required")
+            runScene(id).getOrThrow()
+        })
+        hs.launch {
+            state.map { st -> st.scenes.map { it.id to it.name } }.distinctUntilChanged().collect { list ->
+                sys.scenes.setExternal(LegacyAutomationMigration.SOURCE, list.map { (id, name) -> ExternalScene(id, name) { runScene(id).getOrThrow() } })
+            }
+        }
+        hs.launch {
+            combine(state.map { it.automations.map { r -> r.copy(lastTriggeredMillis = null) } }.distinctUntilChanged(), rt.registries.entities) { rules, _ -> rules }
+                .debounce(100)
+                .collect { rules ->
+                    val migration = LegacyAutomationMigration(
+                        entityOf = { deviceId, key -> rt.registries.entityByUniqueId(deviceId.substringBefore(':'), LegacyIntegrationBridge.uniqueIdOf(deviceId, key))?.entityId },
+                        deviceOf = { id -> devices.value.firstOrNull { it.id == id } },
+                        sceneEntityOf = { id -> sys.scenes.entityIdOf(id) },
+                    )
+                    // The enabled state goes in with the configs, so a disabled rule never attaches its triggers.
+                    sys.automations.setExternal(
+                        LegacyAutomationMigration.SOURCE,
+                        rules.map(migration::convert),
+                        rules.associate { LegacyAutomationMigration.idOf(it.id) to it.enabled },
+                    )
+                }
+        }
+    }
 
     override fun discover(): Flow<DiscoveredDevice> {
         val configured = state.value.integrations.map { it.host }.toSet()
