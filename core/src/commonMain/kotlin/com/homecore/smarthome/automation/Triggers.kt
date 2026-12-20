@@ -25,11 +25,16 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.datetime.Instant
+import kotlinx.datetime.atStartOfDayIn
+import kotlinx.datetime.toInstant
+import kotlinx.serialization.json.JsonArray
+import com.homecore.smarthome.entity.ServiceTarget
 import kotlinx.datetime.toLocalDateTime
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlin.time.Duration
+import kotlin.time.Duration.Companion.hours
 import kotlin.time.Duration.Companion.minutes
 
 /** Event names the hub fires for `homeassistant` (start/shutdown) triggers. */
@@ -96,6 +101,7 @@ class TriggerEngine(private val env: AutomationEnv) {
                     if (e.type == type) onTrigger(base + mapOf("event" to t.event, "description" to "Home Assistant ${t.event}"))
                 }
             }
+            is TriggerConfig.Calendar -> t.entityIds.forEach { calendarTrigger(scope, t, it, base, variables, onTrigger) }
             is TriggerConfig.Webhook -> scope.launch(start = CoroutineStart.UNDISPATCHED) {
                 val unregister = env.webhooks.register(t.webhookId, t.allowedMethods, t.localOnly) { req ->
                     onTrigger(base + mapOf(
@@ -106,6 +112,72 @@ class TriggerEngine(private val env: AutomationEnv) {
                 try { awaitCancellation() } finally { unregister() }
             }
         }
+    }
+
+    // ------------------------------------------------------------------ calendar
+
+    /**
+     * `calendar` trigger: asks the calendar entity for its events through `calendar.get_events` (so any calendar integration
+     * works), computes the next start / end plus `offset`, sleeps until then (re-reading the calendar at least every
+     * [CALENDAR_REFRESH]) and fires once per event. Events whose time already passed when the trigger attached do not fire.
+     */
+    private fun calendarTrigger(scope: CoroutineScope, t: TriggerConfig.Calendar, entityTemplate: String, base: Map<String, Any?>, variables: Map<String, Any?>, onTrigger: TriggerAction) {
+        scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            val entityId = env.renderString(entityTemplate, variables)
+            val offset = env.renderDuration(t.offset, variables) ?: Duration.ZERO
+            val horizon = 24.hours
+            var cursor = env.now()
+            var warned = false
+            while (true) {
+                val now = env.now()
+                val from = cursor - offset
+                val to = maxOf(now, cursor) + horizon - offset
+                val events = try {
+                    val data = JsonObject(mapOf("start_date_time" to JsonPrimitive(from.toString()), "end_date_time" to JsonPrimitive(to.toString())))
+                    val response = env.services.callWithResponse("calendar", "get_events", data, ServiceTarget.entities(entityId)).getOrThrow()
+                    ((response?.get(entityId) as? JsonObject)?.get("events") as? JsonArray).orEmpty().mapNotNull { it as? JsonObject }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    if (!warned) { warned = true; env.error("Calendar trigger on $entityId: ${e.message}") }
+                    delay(CALENDAR_REFRESH); continue
+                }
+                warned = false
+                val timed = events.mapNotNull { ev ->
+                    val at = parseCalendarTime((ev[if (t.event == "start") "start" else "end"] as? JsonPrimitive)?.content) ?: return@mapNotNull null
+                    (at + offset) to ev
+                }.filter { it.first > cursor }.sortedBy { it.first }
+                val next = timed.firstOrNull()?.first
+                if (next == null) { delay(CALENDAR_REFRESH); continue }
+                val wait = next - env.now()
+                if (wait > Duration.ZERO) {
+                    delay(minOf(wait, CALENDAR_REFRESH))
+                    if (env.now() < next) continue
+                }
+                for ((at, ev) in timed.filter { it.first == next }) {
+                    try {
+                        onTrigger(base + mapOf(
+                            "entity_id" to entityId, "event" to t.event, "offset" to TimeDelta(offset), "description" to "calendar ${t.event}",
+                            "calendar_event" to mapOf(
+                                "start" to (ev["start"] as? JsonPrimitive)?.content, "end" to (ev["end"] as? JsonPrimitive)?.content,
+                                "summary" to (ev["summary"] as? JsonPrimitive)?.content, "description" to (ev["description"] as? JsonPrimitive)?.content,
+                                "location" to (ev["location"] as? JsonPrimitive)?.content,
+                            ),
+                        ))
+                    } catch (e: CancellationException) { throw e } catch (e: Exception) { env.error("Trigger failed: ${e.message}") }
+                }
+                cursor = next
+            }
+        }
+    }
+
+    /** `YYYY-MM-DD HH:MM:SS` or `YYYY-MM-DD` (as `calendar.get_events` answers, in the home time zone) → instant. */
+    private fun parseCalendarTime(s: String?): Instant? {
+        if (s == null) return null
+        val t = s.trim().replace(' ', 'T')
+        return runCatching { kotlinx.datetime.LocalDateTime.parse(t).toInstant(env.timeZone) }.getOrNull()
+            ?: runCatching { kotlinx.datetime.LocalDate.parse(t).atStartOfDayIn(env.timeZone) }.getOrNull()
+            ?: runCatching { Instant.parse(s) }.getOrNull()
     }
 
     // ------------------------------------------------------------------ state
@@ -323,6 +395,8 @@ class TriggerEngine(private val env: AutomationEnv) {
     )
 
     companion object {
+        private val CALENDAR_REFRESH: Duration = 5.minutes
+
         /** HA event_data matching: every key of [wanted] equals the event's (recursively for mappings). */
         fun subset(wanted: JsonObject, data: JsonObject): Boolean = wanted.all { (k, v) ->
             val actual = data[k] ?: return@all false

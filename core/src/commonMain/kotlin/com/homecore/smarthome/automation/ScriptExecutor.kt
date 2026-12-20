@@ -114,11 +114,11 @@ class ScriptExecutor(
                     })
                     put("running_script", false)
                 })
-                env.services.call(domain, name, data, target, Context(parentId = context.id)).onFailure { e ->
+                val response = env.services.callWithResponse(domain, name, data, target, Context(parentId = context.id)).getOrElse { e ->
                     if (e is CancellationException) throw e
                     throw ActionFailed("$domain.$name: ${e.message}")
                 }
-                a.responseVariable?.let { scope.assign(it, emptyMap<String, Any?>()) }
+                a.responseVariable?.let { scope.assign(it, response?.let(::jsonToValue) ?: emptyMap<String, Any?>()) }
             }
             is ActionConfig.Scene -> {
                 val entity = env.renderString(a.sceneEntityId, vars)

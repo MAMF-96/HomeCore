@@ -97,6 +97,15 @@ class ServerContext(
         context: Context,
     ): Result<Unit> = entities.services.call(domain, service, serviceData, target, context)
 
+    /** As [callService], also returning the service response (`{entity_id: response}`) when the service has one. */
+    suspend fun callServiceWithResponse(
+        domain: String,
+        service: String,
+        serviceData: JsonObject,
+        target: ServiceTarget,
+        context: Context,
+    ): Result<JsonObject?> = entities.services.callWithResponse(domain, service, serviceData, target, context)
+
     /** Entities a service call with this data addresses (after resolving device and area targets). */
     fun resolveTargets(domain: String, serviceData: JsonObject, target: ServiceTarget = ServiceTarget()): List<EntityState> {
         val ids = entities.services.resolve(target + ServiceTarget.fromData(serviceData), domain)

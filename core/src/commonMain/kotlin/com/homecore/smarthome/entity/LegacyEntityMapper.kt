@@ -35,6 +35,8 @@ object LegacyKeys {
     const val HUMIDITY = "humidity"
     const val BATTERY = "battery"
     const val POWER = "power"
+    /** `DeviceEntry.legacyType` of entity-native devices the app's `SmartDevice` cards cannot show (media players, weather, calendars). */
+    const val NO_LEGACY = "NONE"
 }
 
 /** HomeCore-specific attribute names (not in Home Assistant). */

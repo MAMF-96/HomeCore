@@ -52,6 +52,15 @@ fun interface ServiceHandler {
     suspend fun handle(call: ServiceCall)
 }
 
+/**
+ * A handler for the entities one integration owns. It may answer with data (HA "service responses", e.g.
+ * `weather.get_forecasts`, `calendar.get_events`): the registry files each answer under its entity id.
+ */
+fun interface EntityServiceHandler {
+    /** Entities the handler acts on are `call.entityIds` (already limited to the ones it owns). Returns the response per entity id, or null. */
+    suspend fun handle(call: ServiceCall): Map<String, JsonElement>?
+}
+
 class ServiceNotFoundException(domain: String, service: String) : Exception("Service $domain.$service not found")
 
 /**
@@ -67,12 +76,34 @@ class ServiceRegistry(
     private val handlers = MutableStateFlow<Map<String, ServiceHandler>>(emptyMap())
     private val _services = MutableStateFlow<Map<String, Set<String>>>(emptyMap())
 
+    private class Scoped(val owns: (String) -> Boolean, val handler: EntityServiceHandler)
+    private val scoped = MutableStateFlow<Map<String, List<Scoped>>>(emptyMap())
+
     /** domain → service names. */
     val services: StateFlow<Map<String, Set<String>>> = _services.asStateFlow()
 
     fun register(domain: String, service: String, handler: ServiceHandler) {
         handlers.update { it + ("$domain.$service" to handler) }
         _services.update { it + (domain to ((it[domain] ?: emptySet()) + service)) }
+    }
+
+    /**
+     * Registers `domain.service` for the entities [owns] says are yours, next to other owners of the same service
+     * (the legacy bridge, other integrations). A call is split by entity: each owner gets its own entities.
+     * Returns a function that removes this registration (call it when the integration unloads).
+     */
+    fun registerScoped(domain: String, service: String, owns: (String) -> Boolean, handler: EntityServiceHandler): () -> Unit {
+        val key = "$domain.$service"
+        val entry = Scoped(owns, handler)
+        scoped.update { it + (key to (it[key].orEmpty() + entry)) }
+        _services.update { it + (domain to ((it[domain] ?: emptySet()) + service)) }
+        return {
+            scoped.update { m -> (m[key].orEmpty() - entry).let { left -> if (left.isEmpty()) m - key else m + (key to left) } }
+            if (!has(domain, service)) _services.update { m ->
+                val left = (m[domain] ?: emptySet()) - service
+                if (left.isEmpty()) m - domain else m + (domain to left)
+            }
+        }
     }
 
     fun unregister(domain: String, service: String) {
@@ -83,7 +114,7 @@ class ServiceRegistry(
         }
     }
 
-    fun has(domain: String, service: String): Boolean = "$domain.$service" in handlers.value
+    fun has(domain: String, service: String): Boolean = "$domain.$service" in handlers.value || "$domain.$service" in scoped.value
 
     /** Entity ids of [domain] (all domains when null) that [target] points at, in state-machine order. */
     fun resolve(target: ServiceTarget, domain: String? = null): List<String> {
@@ -113,8 +144,23 @@ class ServiceRegistry(
         data: JsonObject = JsonObject(emptyMap()),
         target: ServiceTarget = ServiceTarget(),
         context: Context = Context(),
-    ): Result<Unit> {
-        val handler = handlers.value["$domain.$service"] ?: return Result.failure(ServiceNotFoundException(domain, service))
+    ): Result<Unit> = callWithResponse(domain, service, data, target, context).map { }
+
+    /**
+     * Like [call], and returns the response of services that have one (`{entity_id: response}`), or null.
+     * Used for `return_response` over the WebSocket and `response_variable` in automations.
+     */
+    suspend fun callWithResponse(
+        domain: String,
+        service: String,
+        data: JsonObject = JsonObject(emptyMap()),
+        target: ServiceTarget = ServiceTarget(),
+        context: Context = Context(),
+    ): Result<JsonObject?> {
+        val key = "$domain.$service"
+        val default = handlers.value[key]
+        val owners = scoped.value[key].orEmpty()
+        if (default == null && owners.isEmpty()) return Result.failure(ServiceNotFoundException(domain, service))
         val fullTarget = target + ServiceTarget.fromData(data)
         val cleanData = JsonObject(data.filterKeys { it !in TARGET_KEYS })
         bus.fire(
@@ -128,8 +174,36 @@ class ServiceRegistry(
         )
         val call = ServiceCall(domain, service, cleanData, fullTarget, resolve(fullTarget, domain), context)
         return try {
-            handler.handle(call)
-            Result.success(Unit)
+            var remaining = call.entityIds
+            var matched = false
+            var firstError: Exception? = null
+            val responses = LinkedHashMap<String, JsonElement>()
+            for (owner in owners) {
+                val mine = remaining.filter(owner.owns)
+                if (mine.isEmpty()) continue
+                remaining = remaining - mine.toSet()
+                matched = true
+                try {
+                    owner.handler.handle(call.copy(entityIds = mine))?.let { responses.putAll(it) }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    if (firstError == null) firstError = e
+                }
+            }
+            if (default != null && (remaining.isNotEmpty() || !matched)) {
+                try {
+                    default.handle(call.copy(entityIds = remaining))
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    if (firstError == null) firstError = e
+                }
+            } else if (default == null && !matched) {
+                firstError = IllegalStateException("$key: no matching entities")
+            }
+            firstError?.let { throw it }
+            Result.success(if (responses.isEmpty()) null else JsonObject(responses))
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {

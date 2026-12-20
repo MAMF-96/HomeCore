@@ -57,6 +57,7 @@ kotlin {
         val nonWebMain by getting {
             dependencies {
                 api(libs.ktor.network)
+                implementation(libs.ktor.network.tls)
             }
         }
         commonTest.dependencies {

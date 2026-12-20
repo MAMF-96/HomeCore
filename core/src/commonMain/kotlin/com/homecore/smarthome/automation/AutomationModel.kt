@@ -81,6 +81,11 @@ sealed interface TriggerConfig {
         override val platform = "template"
     }
 
+    /** Fires at the start or end of events of calendar entities (HA `calendar` trigger), shifted by [offset]. */
+    data class Calendar(override val raw: JsonObject, override val id: String?, val entityIds: List<String>, val event: String, val offset: JsonElement?) : TriggerConfig {
+        override val platform = "calendar"
+    }
+
     data class Webhook(override val raw: JsonObject, override val id: String?, val webhookId: String, val allowedMethods: Set<String>, val localOnly: Boolean) : TriggerConfig {
         override val platform = "webhook"
     }
@@ -225,6 +230,11 @@ object ConfigParser {
                 o, id, o.str("webhook_id")?.takeIf { it.isNotBlank() } ?: throw ConfigException("webhook trigger needs webhook_id"),
                 strings(o["allowed_methods"]).map { it.uppercase() }.toSet().ifEmpty { setOf("POST", "PUT") },
                 o.bool("local_only") ?: true,
+            )
+            "calendar" -> TriggerConfig.Calendar(
+                o, id, entityIds(o, required = true),
+                o.str("event")?.takeIf { it == "start" || it == "end" } ?: if (o["event"] == null) "start" else throw ConfigException("calendar trigger needs event start|end"),
+                o["offset"],
             )
             "device" -> deviceTrigger(o, id)
             else -> throw ConfigException("Unsupported trigger '$platform'")

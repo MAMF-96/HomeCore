@@ -76,7 +76,8 @@ class LegacyIntegrationBridge(
                     }
                 }
                 for ((id, integration) in map) {
-                    if (id in running) continue
+                    // Entity-native integrations publish their own entities; mirroring their legacy view would duplicate them.
+                    if (id in running || integration is com.homecore.smarthome.integration.entity.EntityIntegration) continue
                     running[id] = integration to launch { integration.devices.collect { sync(id, it) } }
                 }
             }
@@ -92,7 +93,7 @@ class LegacyIntegrationBridge(
     /** Main entity (switch / light / climate / camera / sensor) of a legacy device id. */
     fun mainEntityOf(deviceId: String): String? =
         registries.entityByUniqueId(deviceId.substringBefore(':'), uniqueIdOf(deviceId, LegacyKeys.MAIN))?.entityId
-            ?.takeIf { it in _routes.value }
+            ?.takeIf { it in _routes.value || it in states.states.value }
 
     // ------------------------------------------------------------------ mirroring
 
