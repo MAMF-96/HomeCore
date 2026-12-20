@@ -103,6 +103,8 @@ kotlin {
             implementation(compose.desktop.currentOs)
             implementation(libs.kotlinx.coroutines.swing)
             implementation(libs.ktor.client.cio)
+            // mDNS browse for HomeCore servers (`_homecore._tcp`).
+            implementation(libs.jmdns)
         }
     }
 }

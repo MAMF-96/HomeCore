@@ -16,4 +16,5 @@ class DesktopPlatformServices : PlatformServices {
     override val haptics: HapticFeedback = NoOpHaptics
     override val voiceInput: VoiceInput = DesktopVoiceInput()
     override val assistantIntents: AssistantIntentPublisher = NoOpAssistantIntents
+    override val serverDiscovery: ServerDiscovery = JmdnsServerDiscovery
 }

@@ -103,9 +103,10 @@ fun HomeScreen(vm: SmartHomeViewModel, arabic: Boolean, expanded: Boolean, voice
                     is ConnectionState.Connected -> "${s.homePowered} · ${c.source}"
                     ConnectionState.Connecting -> s.connecting
                     is ConnectionState.Error -> "${s.offline}: ${c.message}"
+                    ConnectionState.AuthFailed -> s.offline
                     ConnectionState.Disconnected -> s.offline
                 },
-                statusIsError = connection is ConnectionState.Error || connection == ConnectionState.Disconnected,
+                statusIsError = connection is ConnectionState.Error || connection == ConnectionState.Disconnected || connection == ConnectionState.AuthFailed,
             )
         }
         item(span = { GridItemSpan(maxLineSpan) }) {

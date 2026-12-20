@@ -34,6 +34,8 @@ dependencies {
     implementation(libs.ktor.client.core)
     implementation(libs.ktor.client.cio)
     implementation(libs.logback.classic)
+    implementation(libs.sqlite.jdbc)
+    implementation(libs.jmdns)
 
     testImplementation(libs.kotlin.test)
     testImplementation(libs.kotlinx.coroutines.test)

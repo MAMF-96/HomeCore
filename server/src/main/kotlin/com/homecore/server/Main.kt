@@ -1,6 +1,11 @@
 package com.homecore.server
 
+import com.homecore.server.auth.AuthService
+import com.homecore.server.auth.SetupCode
 import com.homecore.server.auth.TokenStore
+import com.homecore.server.storage.writeSecretFile
+import com.homecore.server.discovery.MdnsAdvertiser
+import com.homecore.server.recorder.Recorder
 import com.homecore.server.config.IntegrationsFile
 import com.homecore.server.storage.FileKeyValueStore
 import com.homecore.server.storage.HeadlessPreferences
@@ -16,10 +21,8 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.runBlocking
 import org.slf4j.LoggerFactory
-import java.nio.charset.StandardCharsets
 import java.nio.file.Files
 import java.nio.file.Path
-import java.nio.file.attribute.PosixFilePermissions
 
 private val mainLog = LoggerFactory.getLogger("homecore.server")
 
@@ -27,10 +30,23 @@ fun main() {
     val config = ServerConfig.fromEnv()
     val store = FileKeyValueStore(config.dataDir)
     val tokens = TokenStore(store)
+    val auth = AuthService(store, tokens)
 
-    // The owner token goes to a 0600 file, not to the log; only its SHA-256 stays in tokens. It is echoed to the
-    // terminal only when one is attached (never into `docker logs`).
-    tokens.bootstrapOwner()?.let { token ->
+    // Onboarding: until the first user exists, a one-time setup code is issued. It goes to a 0600 file (its path is
+    // printed); the code itself is echoed only to an attached terminal, never into `docker logs`. The file is deleted
+    // once the owner is created. Once onboarded, a leftover file is removed and no code is issued.
+    val setupCode = if (auth.hasUsers()) {
+        Files.deleteIfExists(config.dataDir.resolve(SetupCode.FILE_NAME))
+        null
+    } else {
+        SetupCode.issue(config.dataDir.resolve(SetupCode.FILE_NAME)).also { issued ->
+            println("HomeCore setup code written to ${issued.setup.file} (onboard with it; the file is deleted afterwards).")
+            if (System.console() != null) println("Setup code: ${issued.code}")
+        }.setup
+    }
+    // The owner token (legacy, M0.3) goes to a 0600 file too; only its SHA-256 stays in tokens. It is a Bearer
+    // credential accepted for onboarding as well. Created only while no user exists.
+    if (!auth.hasUsers()) tokens.bootstrapOwner()?.let { token ->
         val file = writeOwnerToken(config.dataDir, token)
         println("HomeCore owner token written to $file (read it once, then delete the file; the server keeps only its hash).")
         if (System.console() != null) println("Owner token: $token")
@@ -42,17 +58,37 @@ fun main() {
     val hub = LocalHubRepository(scope, DebugLogger(), HeadlessPreferences(store), http, useEntityLayer = true) { }
     val entities = requireNotNull(hub.entityRuntime) { "The server needs the entity layer" }
 
+    // Started before the hub connects, so the first states of every integration are recorded.
+    val recorder = if (config.recorderKeepDays > 0) {
+        try {
+            Recorder(config.databaseFile, keepDays = config.recorderKeepDays).also { it.start(scope, entities.bus.events) }
+        } catch (e: Exception) {
+            mainLog.error("Recorder disabled: could not open ${config.databaseFile}", e)
+            null
+        }
+    } else {
+        null
+    }
+
     runBlocking {
         val applied = IntegrationsFile.apply(hub, config.integrationsFile)
         mainLog.info("Loaded $applied integration(s) from ${config.integrationsFile}")
         hub.connect()
     }
 
-    val ctx = ServerContext(entities, tokens, config.locationName)
+    val ctx = ServerContext(
+        entities, auth, config.locationName,
+        recorder = recorder, hub = hub, port = config.port, publicHost = config.publicHost,
+        trustedProxies = config.trustedProxies, setupCode = setupCode,
+    )
     val server = embeddedServer(Netty, port = config.port, host = config.host) { homecoreModule(ctx) }
+    val mdns = if (config.mdns) MdnsAdvertiser(config.locationName, config.port, ctx.version).also { it.startAsync() } else null
 
     Runtime.getRuntime().addShutdownHook(Thread {
+        mdns?.close()
         server.stop(gracePeriodMillis = 1_000L, timeoutMillis = 5_000L)
+        runBlocking { recorder?.flush() }
+        recorder?.close()
         runBlocking { hub.disconnect() }
         http.close()
         scope.cancel()
@@ -65,10 +101,7 @@ fun main() {
 /** Writes [token] to `<dataDir>/owner_token.txt` with `0600` permissions where POSIX is available. */
 internal fun writeOwnerToken(dataDir: Path, token: String): Path {
     val file = dataDir.resolve("owner_token.txt")
-    Files.deleteIfExists(file)
-    if (file.fileSystem.supportedFileAttributeViews().contains("posix")) {
-        Files.createFile(file, PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rw-------")))
-    }
-    Files.writeString(file, token + "\n", StandardCharsets.UTF_8)
+    writeSecretFile(file, token)
     return file
 }
+

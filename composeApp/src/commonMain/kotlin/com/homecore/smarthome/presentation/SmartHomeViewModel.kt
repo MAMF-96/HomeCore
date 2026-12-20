@@ -357,6 +357,59 @@ class SmartHomeViewModel(private val c: AppContainer) : ViewModel() {
     fun setLanguage(code: String) = prefs.setLanguageCode(code)
     fun setDarkTheme(dark: Boolean) = prefs.setDarkTheme(dark)
     fun setHubConfig(cfg: HubConfig) = prefs.setHubConfig(cfg)
+
+    // ---- HomeCore server (client mode) --------------------------------------------------
+    private val _serverStatus = kotlinx.coroutines.flow.MutableStateFlow<UiMessage?>(null)
+    /** Result of the last pairing / discovery action, shown under the HomeCore Server form. */
+    val serverStatus: StateFlow<UiMessage?> = _serverStatus
+    private val _servers = kotlinx.coroutines.flow.MutableStateFlow<List<com.homecore.smarthome.platform.DiscoveredServer>>(emptyList())
+    val discoveredServers: StateFlow<List<com.homecore.smarthome.platform.DiscoveredServer>> = _servers
+    private val _serverBusy = kotlinx.coroutines.flow.MutableStateFlow(false)
+    val serverBusy: StateFlow<Boolean> = _serverBusy
+    val supportsServerDiscovery: Boolean get() = c.platform.serverDiscovery !== com.homecore.smarthome.platform.NoServerDiscovery
+
+    /** Browses the LAN for `_homecore._tcp` servers (desktop; other platforms enter the address). */
+    fun discoverServers() = viewModelScope.launch {
+        _serverBusy.value = true
+        _serverStatus.value = UiMessage(if (isArabic) "جارٍ البحث عن خوادم HomeCore…" else "Looking for HomeCore servers…")
+        val found = c.platform.serverDiscovery.discover(3_000)
+        _servers.value = found
+        _serverStatus.value = if (found.isEmpty()) UiMessage(if (isArabic) "لم يُعثر على خادم. أدخل العنوان يدوياً." else "No server found. Enter its address.", true) else null
+        _serverBusy.value = false
+    }
+
+    /**
+     * Pairs with a HomeCore server: [codeOrPayload] is the code shown by the server or the whole
+     * `homecore://pair?…` QR payload (whose host/port then win). On success the token is saved and the
+     * backend switches to the server.
+     */
+    fun pairWithServer(host: String, port: Int, useTls: Boolean, codeOrPayload: String) = viewModelScope.launch {
+        val payload = com.homecore.smarthome.repository.HomeCoreServerProtocol.parsePairingPayload(codeOrPayload)
+        val targetHost = payload?.host ?: host.trim()
+        val targetPort = payload?.port ?: port
+        val code = payload?.code ?: codeOrPayload.trim()
+        if (targetHost.isBlank() || code.isBlank()) {
+            _serverStatus.value = UiMessage(if (isArabic) "أدخل عنوان الخادم ورمز الإقران" else "Enter the server address and the pairing code", true)
+            return@launch
+        }
+        _serverBusy.value = true
+        // The LAN client never carries the current hub token to the new server.
+        val result = com.homecore.smarthome.repository.ServerSmartHomeRepository.claimPairingCode(
+            c.lanHttpClient, targetHost, targetPort, useTls, code, "HomeCore app (${c.platform.kind.name.lowercase()})",
+        )
+        _serverBusy.value = false
+        result.fold(
+            onSuccess = { token ->
+                prefs.setHubConfig(hubConfig.value.copy(
+                    backend = com.homecore.smarthome.model.BackendType.HOMECORE_SERVER,
+                    host = targetHost, httpPort = targetPort, useTls = useTls, apiToken = token,
+                ))
+                if (prefs.isMockModeEnabled.value) prefs.setMockModeEnabled(false)
+                _serverStatus.value = UiMessage(if (isArabic) "تم الإقران مع $targetHost" else "Paired with $targetHost")
+            },
+            onFailure = { _serverStatus.value = UiMessage((if (isArabic) "فشل الإقران: " else "Pairing failed: ") + (it.message ?: ""), true) },
+        )
+    }
     fun setWebhookUrl(url: String) = prefs.setWebhookUrl(url)
 
     /** Returns remaining taps (0 when unlocked). */

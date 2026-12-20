@@ -3,6 +3,7 @@ package com.homecore.server
 import com.homecore.server.api.HomeCoreJson
 import com.homecore.server.api.MessageResponse
 import com.homecore.server.api.BEARER_PROVIDER
+import com.homecore.server.api.authRoutes
 import com.homecore.server.api.healthRoutes
 import com.homecore.server.api.restApi
 import com.homecore.server.api.webSocketApi
@@ -10,7 +11,6 @@ import io.ktor.http.HttpStatusCode
 import io.ktor.server.application.Application
 import io.ktor.server.application.install
 import io.ktor.server.auth.Authentication
-import io.ktor.server.auth.UserIdPrincipal
 import io.ktor.server.auth.bearer
 import io.ktor.server.plugins.calllogging.CallLogging
 import io.ktor.server.plugins.contentnegotiation.ContentNegotiation
@@ -31,7 +31,7 @@ fun Application.homecoreModule(ctx: ServerContext) {
         bearer(BEARER_PROVIDER) {
             realm = "HomeCore"
             authenticate { credential ->
-                if (ctx.tokens.verify(credential.token)) UserIdPrincipal("token") else null
+                ctx.auth.authenticate(credential.token)
             }
         }
     }
@@ -52,6 +52,7 @@ fun Application.homecoreModule(ctx: ServerContext) {
     }
     routing {
         healthRoutes(ctx)
+        authRoutes(ctx)
         webSocketApi(ctx)
         restApi(ctx)
     }

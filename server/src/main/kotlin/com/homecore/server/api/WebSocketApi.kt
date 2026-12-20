@@ -5,6 +5,11 @@ import com.homecore.server.MAX_CONCURRENT_CALLS_PER_CONNECTION
 import com.homecore.server.MAX_PRE_AUTH_SESSIONS
 import com.homecore.server.MAX_SUBSCRIPTIONS_PER_CONNECTION
 import com.homecore.server.ServerContext
+import com.homecore.server.auth.AuthService
+import com.homecore.server.auth.Principal
+import com.homecore.smarthome.entity.EntityState
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.Semaphore
 import org.slf4j.LoggerFactory
 import java.util.concurrent.ConcurrentHashMap
@@ -62,28 +67,72 @@ internal suspend fun DefaultWebSocketServerSession.serveHomeCore(ctx: ServerCont
         }
     }
     val subscriptions = ConcurrentHashMap<Long, Job>()
+    val revocation = RevocableSession()
+    var registeredDigest: String? = null
     try {
         send(text(WsMessages.authRequired(ctx.version)))
-        val authenticated = authenticate(ctx)
+        val authed = authenticate(ctx)
         leavePreAuth()
-        if (!authenticated) {
+        if (authed == null) {
             close(CloseReason(CloseReason.Codes.VIOLATED_POLICY, "Authentication failed"))
             return
         }
+        registeredDigest = authed.digest
+        ctx.sessions.add(authed.digest, revocation)
         val calls = Semaphore(MAX_CONCURRENT_CALLS_PER_CONNECTION)
-        for (frame in incoming) {
-            val frameText = frame as? Frame.Text ?: continue
-            val raw = readTextOrNull(frameText)
-            if (raw == null) {
-                reply(WsMessages.error(null, "invalid_format", "Message must be a complete UTF-8 text frame"))
-                continue
+        coroutineScope {
+            // The reader: one command at a time, each after the token was checked again.
+            val reader = launch {
+                for (frame in incoming) {
+                    val frameText = frame as? Frame.Text ?: continue
+                    val raw = readTextOrNull(frameText)
+                    if (raw == null) {
+                        reply(WsMessages.error(null, "invalid_format", "Message must be a complete UTF-8 text frame"))
+                        continue
+                    }
+                    val live = ctx.auth.authenticate(authed.token)
+                    if (live == null) {
+                        expire(TOKEN_NO_LONGER_VALID)
+                        break
+                    }
+                    handleCommand(ctx, live, raw, subscriptions, calls)
+                }
             }
-            handleCommand(ctx, raw, subscriptions, calls)
+            // The token is checked again on a timer too, so an idle connection notices expiry or disabling.
+            val checker = launch {
+                while (true) {
+                    delay(ctx.sessionRecheckMillis)
+                    val live = ctx.auth.authenticate(authed.token)
+                    if (live == null) {
+                        expire(TOKEN_NO_LONGER_VALID)
+                        reader.cancel()
+                        break
+                    }
+                }
+            }
+            // Revocation closes the session at once.
+            val watcher = launch {
+                revocation.awaitRevoked()
+                expire(TOKEN_NO_LONGER_VALID)
+                reader.cancel()
+            }
+            reader.join()
+            checker.cancel()
+            watcher.cancel()
         }
     } finally {
         leavePreAuth()
         subscriptions.values.forEach { it.cancel() }
+        registeredDigest?.let { ctx.sessions.remove(it, revocation) }
     }
+}
+
+private const val TOKEN_NO_LONGER_VALID = "Token is no longer valid"
+
+/** Tells the client why the session ends (an `auth_invalid` message), then closes it. */
+private suspend fun DefaultWebSocketServerSession.expire(reason: String) {
+    runCatching { send(text(WsMessages.authInvalid(reason))) }
+    runCatching { close(CloseReason(CloseReason.Codes.VIOLATED_POLICY, reason)) }
 }
 
 /** Text of a frame, or null when it is fragmented or not valid UTF-8. */
@@ -96,19 +145,22 @@ private fun readTextOrNull(frame: Frame.Text): String? =
         null
     }
 
-private suspend fun DefaultWebSocketServerSession.authenticate(ctx: ServerContext): Boolean {
+/** The token a session authenticated with: its digest is what revocation looks up. */
+private class AuthenticatedSession(val token: String, val digest: String, val principal: Principal)
+
+private suspend fun DefaultWebSocketServerSession.authenticate(ctx: ServerContext): AuthenticatedSession? {
     val frame = withTimeoutOrNull(AUTH_TIMEOUT_MS) { incoming.receiveCatching().getOrNull() }
     val raw = (frame as? Frame.Text)?.takeIf { it.data.size <= MAX_AUTH_FRAME_BYTES }?.let(::readTextOrNull)
     val message = raw?.let { parseObject(it) }
-    val ok = message != null &&
-        message.string("type") == "auth" &&
-        ctx.tokens.verify(message.string("access_token"))
-    send(text(if (ok) WsMessages.authOk(ctx.version) else WsMessages.authInvalid("Invalid access token")))
-    return ok
+    val token = if (message != null && message.string("type") == "auth") message.string("access_token") else null
+    val principal = ctx.auth.authenticate(token)
+    send(text(if (principal != null) WsMessages.authOk(ctx.version) else WsMessages.authInvalid("Invalid access token")))
+    return if (principal != null && token != null) AuthenticatedSession(token, AuthService.sha256Hex(token), principal) else null
 }
 
 private suspend fun DefaultWebSocketServerSession.handleCommand(
     ctx: ServerContext,
+    principal: Principal,
     raw: String,
     subscriptions: ConcurrentHashMap<Long, Job>,
     calls: Semaphore,
@@ -133,13 +185,82 @@ private suspend fun DefaultWebSocketServerSession.handleCommand(
             "call_service" -> callServiceAsync(ctx, id, message, calls)
             "subscribe_events" -> subscribe(ctx, id, message, subscriptions)
             "unsubscribe_events" -> unsubscribe(id, message, subscriptions)
-            else -> reply(WsMessages.error(id, "unknown_command", "Unknown command ${type.orEmpty().take(64)}"))
+            "subscribe_entities" -> subscribeEntities(ctx, id, message, subscriptions)
+            else -> if (!handleExtendedCommand(ctx, principal, id, type.orEmpty(), message)) reply(WsMessages.error(id, "unknown_command", "Unknown command ${type.orEmpty().take(64)}"))
         }
     } catch (e: CancellationException) {
         throw e
     } catch (e: Exception) {
         wsLog.warn("WebSocket command '{}' failed", type, e)
         reply(WsMessages.error(id, "unknown_error", "Command failed"))
+    }
+}
+
+/**
+ * `subscribe_entities` (Home Assistant compressed format): first an event with `a` (every entity, or the
+ * `entity_ids` asked for), then events with `c` (per-entity diffs: `+` added/changed, `-` removed attribute keys),
+ * `a` (new entities) and `r` (removed entities). Diffs are computed against what this subscription last sent, from
+ * the state machine's snapshots, so no change is lost or applied twice; fast bursts may be coalesced.
+ */
+private suspend fun DefaultWebSocketServerSession.subscribeEntities(
+    ctx: ServerContext,
+    id: Long,
+    message: JsonObject,
+    subscriptions: ConcurrentHashMap<Long, Job>,
+) {
+    val filter = when (val ids = message["entity_ids"]) {
+        null, JsonNull -> null
+        is JsonArray -> ids.mapNotNull { (it as? JsonPrimitive)?.takeIf { p -> p.isString }?.content }.toSet()
+        else -> {
+            reply(WsMessages.error(id, "invalid_format", "entity_ids must be a list"))
+            return
+        }
+    }
+    if (!subscriptions.containsKey(id) && subscriptions.size >= MAX_SUBSCRIPTIONS_PER_CONNECTION) {
+        reply(WsMessages.error(id, "too_many_subscriptions", "At most $MAX_SUBSCRIPTIONS_PER_CONNECTION subscriptions per connection"))
+        return
+    }
+    // LAZY: the result goes out first, then the initial `a` event, then diffs.
+    val job = launch(start = CoroutineStart.LAZY) {
+        var sent: Map<String, EntityState>? = null
+        ctx.entities.states.states.collect { all ->
+            val current = if (filter == null) all else all.filterKeys { it in filter }
+            val previous = sent
+            val event = if (previous == null) {
+                buildJsonObject { put("a", JsonObject(current.mapValues { CompressedStates.full(it.value) })) }
+            } else {
+                entityDiffEvent(previous, current)
+            }
+            sent = current
+            if (event != null) reply(buildJsonObject {
+                put("id", id)
+                put("type", "event")
+                put("event", event)
+            })
+        }
+    }
+    subscriptions.put(id, job)?.cancel()
+    reply(WsMessages.result(id))
+    job.start()
+}
+
+/** The `subscribe_entities` event between two snapshots, or null when nothing changed. */
+internal fun entityDiffEvent(previous: Map<String, EntityState>, current: Map<String, EntityState>): JsonObject? {
+    val added = LinkedHashMap<String, JsonElement>()
+    val changed = LinkedHashMap<String, JsonElement>()
+    for ((entityId, state) in current) {
+        val old = previous[entityId]
+        when {
+            old == null -> added[entityId] = CompressedStates.full(state)
+            old !== state && old != state -> CompressedStates.diff(old, state)?.let { changed[entityId] = it }
+        }
+    }
+    val removed = previous.keys.filter { it !in current }
+    if (added.isEmpty() && changed.isEmpty() && removed.isEmpty()) return null
+    return buildJsonObject {
+        if (added.isNotEmpty()) put("a", JsonObject(added))
+        if (changed.isNotEmpty()) put("c", JsonObject(changed))
+        if (removed.isNotEmpty()) put("r", JsonArray(removed.map(::JsonPrimitive)))
     }
 }
 
@@ -228,17 +349,17 @@ private suspend fun DefaultWebSocketServerSession.unsubscribe(
     }
 }
 
-private suspend fun DefaultWebSocketServerSession.reply(message: JsonObject) = send(text(message))
+internal suspend fun DefaultWebSocketServerSession.reply(message: JsonObject) = send(text(message))
 
 private fun text(message: JsonObject): Frame.Text = Frame.Text(HomeCoreJson.encodeToString(JsonElement.serializer(), message))
 
 private fun parseObject(raw: String): JsonObject? =
     runCatching { HomeCoreJson.parseToJsonElement(raw) as? JsonObject }.getOrNull()
 
-private fun JsonObject.string(key: String): String? =
+internal fun JsonObject.string(key: String): String? =
     (this[key] as? JsonPrimitive)?.takeIf { it.isString }?.content
 
-private fun JsonObject.long(key: String): Long? = (this[key] as? JsonPrimitive)?.longOrNull
+internal fun JsonObject.long(key: String): Long? = (this[key] as? JsonPrimitive)?.longOrNull
 
 /** An object-valued field: absent or null gives an empty object, a non-object gives null (invalid). */
 private fun objectField(message: JsonObject, key: String): JsonObject? = when (val value = message[key]) {

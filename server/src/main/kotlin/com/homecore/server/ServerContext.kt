@@ -1,6 +1,14 @@
 package com.homecore.server
 
+import com.homecore.server.api.WsSessionRegistry
+import com.homecore.server.auth.AuthService
+import com.homecore.server.auth.PairingService
+import com.homecore.server.auth.RateLimiter
+import com.homecore.server.auth.SetupCode
 import com.homecore.server.auth.TokenStore
+import com.homecore.server.discovery.LanAddress
+import com.homecore.server.recorder.Recorder
+import com.homecore.smarthome.repository.LocalHubRepository
 import com.homecore.smarthome.entity.Context
 import com.homecore.smarthome.entity.EntityRuntime
 import com.homecore.smarthome.entity.EntityState
@@ -28,10 +36,46 @@ const val MAX_REST_BODY_BYTES = 1024 * 1024
 /** Everything the HTTP and WebSocket layers need. The Local Hub owns the entity layer, the server only reads and calls it. */
 class ServerContext(
     val entities: EntityRuntime,
-    val tokens: TokenStore,
+    val auth: AuthService,
     val locationName: String,
     val version: String = SERVER_VERSION,
+    /** History store; null disables the history commands (they answer `not_supported`). */
+    val recorder: Recorder? = null,
+    /** The headless Local Hub, for the admin integration commands; null when the server runs without one (tests). */
+    val hub: LocalHubRepository? = null,
+    /** Port advertised in pairing payloads. */
+    val port: Int = ServerConfig.DEFAULT_PORT,
+    /** Host advertised in pairing payloads (`HOMECORE_PUBLIC_HOST`); null = the LAN address of this machine. */
+    val publicHost: String? = null,
+    /** Proxies whose `X-Forwarded-For` is believed; see [com.homecore.server.api.ClientAddress]. */
+    val trustedProxies: Set<String> = emptySet(),
+    /** The onboarding code while no user exists; null once onboarded (or when none was issued). */
+    val setupCode: SetupCode? = null,
+    /** How often an open WebSocket session re-checks its token (and the user behind it). */
+    val sessionRecheckMillis: Long = 60_000,
 ) {
+    /** Owner tokens of M0.3 (`server.tokens.json`); they keep working as the owner. */
+    val tokens: TokenStore get() = auth.legacyTokens
+
+    val pairing = PairingService(auth)
+
+    /** Host written into pairing payloads: the configured public host, else this machine's LAN address. Never a Host header. */
+    val pairingHost: String by lazy { publicHost ?: LanAddress.primaryIpv4() ?: "localhost" }
+
+    /** Authenticated WebSocket sessions, closed when their token is revoked. */
+    val sessions = WsSessionRegistry()
+
+    init {
+        auth.addRevocationListener { digests -> sessions.revoke(digests) }
+    }
+
+    /** `/auth/token` and onboarding attempts per client address. */
+    val loginLimiter = RateLimiter(maxAttempts = 10, windowMillis = 60_000)
+
+    /** `/api/pairing/claim` attempts per client address, plus a global cap on failed claims against distributed guessing. */
+    val pairingLimiter = RateLimiter(maxAttempts = 5, windowMillis = 60_000)
+    val pairingGlobalLimiter = RateLimiter(maxAttempts = 30, windowMillis = 60_000)
+
     /** WebSocket sessions that connected but have not authenticated yet (capped by [MAX_PRE_AUTH_SESSIONS]). */
     val preAuthSessions = AtomicInteger(0)
 

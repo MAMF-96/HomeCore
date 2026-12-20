@@ -1,6 +1,6 @@
 # HomeCore: Server Architecture and Roadmap
 
-Status: M0.1, M0.2 and the core of M0.3 are implemented (see section 5 and `docs/SERVER.md`). Produced by the ECC architect review of the current code.
+Status: M0.1 and M0.2 are implemented, M0.3 mostly, M0.4 in part (see section 5 and `docs/SERVER.md`). Produced by the ECC architect review of the current code.
 
 ## 0. Current state
 
@@ -62,7 +62,7 @@ Migration adapters:
 - Auth: users (argon2id, roles owner/admin/user/guest/read_only, area/entity ACL); 30-min JWT access, rotating hashed refresh tokens, long-lived tokens; LAN-only onboarding; pairing QR `homecore://pair?host&port&code&fp` (single-use, 5 min, TLS cert pin); brute-force lockout; audit log; tokens in Keystore/Keychain/OS keyring.
 - Remote access: Tailscale (docs), WireGuard helper, Cloudflare Tunnel sidecar, built-in self-hosted relay (Phase 4, untrusted relay with end-to-end TLS/Noise). TLS required off-LAN; optional TOTP; trusted networks.
 - Discovery: server advertises `_homecore._tcp` (JmDNS); app browses with NSD / NWBrowser / JmDNS, fallback subnet probe; server browses `_hue`, `_googlecast`, `_matter`, `_hap`, Sonos, ESPHome, Shelly, SSDP.
-- New client backend `BackendType.HOMECORE_SERVER` → `HomeCoreServerRepository` (in core); embedded Local Hub remains the offline fallback.
+- New client backend `BackendType.HOMECORE_SERVER` → `ServerSmartHomeRepository` (in core); embedded Local Hub remains the offline fallback.
 
 ## 4. Storage
 
@@ -85,8 +85,8 @@ Tests per phase: unit tests + simulator live tests (`tools/localhub-sim`: add fa
 ### Phase 0: server foundation
 - **M0.1** ✅ Done. Extract `:core` (behaviour identical, all targets build).
 - **M0.2** ✅ Done. Entity layer + `LegacyIntegrationBridge` + `EntityToSmartDevice` (embedded hub on new layer behind a flag).
-- **M0.3** Headless `:server`. Partly done: ✅ headless Local Hub on the entity layer with a file-backed `KeyValueStore`; ✅ `/api/websocket` (HA protocol: auth, get_states, get_services, call_service, subscribe/unsubscribe_events, ping, get_config); ✅ REST `/api/` (states, services, config) and `/healthz`; ✅ owner token printed once, SHA-256 hashes at rest, constant-time verify; ✅ `integrations.json`; ✅ credential redaction; ✅ Dockerfile and compose file; ✅ tests in CI. Still open: config loader for `homecore.yaml`, legacy `/api/v1` facade, onboarding, users/roles and QR pairing, JmDNS, SQLite recorder (history/logbook), systemd. Note: AP-mode cameras (V720/PV) need the server on the camera's Wi-Fi.
-- **M0.4** App connects: `HomeCoreServerRepository`, discovery + QR, secure token store, offline cache, reconnect, server settings page.
+- **M0.3** Headless `:server`. Mostly done: ✅ headless Local Hub on the entity layer with a file-backed `KeyValueStore`; ✅ `/api/websocket` (HA protocol: auth, get_states, get_services, call_service, subscribe/unsubscribe_events, subscribe_entities, ping, get_config, registries list, history/history_during_period, auth/current_user, auth/long_lived_access_token); ✅ REST `/api/` (states, services, config, history/period) and `/healthz`; ✅ owner token printed once, SHA-256 hashes at rest, constant-time verify; ✅ users (owner/admin/user, PBKDF2-SHA256 310k), onboarding, `/auth/token` (password, authorization_code, refresh_token; 30-min access tokens), long-lived tokens, admin-only commands; ✅ QR pairing (`/api/pairing/start|claim`, single use, 5 min, rate limited); ✅ JmDNS `_homecore._tcp`; ✅ SQLite recorder (batched single writer, dedup attributes, 10-day purge); ✅ admin `homecore/integrations/*` and `homecore/users/*`; ✅ `integrations.json`; ✅ credential redaction; ✅ Dockerfile and compose file; ✅ tests in CI. Still open: config loader for `homecore.yaml`, legacy `/api/v1` facade, logbook/statistics, systemd. Deviations from the plan: PBKDF2 (JDK only) instead of argon2id, opaque in-memory access tokens instead of JWT, refresh tokens not rotated (HA behaviour), plain JDBC instead of SQLDelight. Note: AP-mode cameras (V720/PV) need the server on the camera's Wi-Fi.
+- **M0.4** App connects. Partly done: ✅ `ServerSmartHomeRepository` in `:core` (`BackendType.HOMECORE_SERVER`; WebSocket auth, registries, `subscribe_entities`, `call_service`, reconnect with back-off) behind `DynamicSmartHomeRepository`; ✅ Settings → HomeCore Server (host/port, token or pairing code / `homecore://pair` text, persisted); ✅ mDNS discovery on desktop (JmDNS). Still open: QR scanning, mDNS on Android (NSD) and iOS (NWBrowser), secure token store (Keystore/Keychain; the token is in app settings today), offline cache, scenes/automations over the server, camera streams through the server.
 
 ### Phase 1: automation
 - **M1.1** Template engine (documented Jinja subset) + `render_template` + Developer Tools tab.

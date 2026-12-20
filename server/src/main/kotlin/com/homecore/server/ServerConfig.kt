@@ -3,14 +3,24 @@ package com.homecore.server
 import java.nio.file.Path
 import java.nio.file.Paths
 
-/** Runtime settings, read from the environment (`HOMECORE_DATA`, `HOMECORE_HOST`, `HOMECORE_PORT`, `HOMECORE_LOCATION_NAME`). */
+/** Runtime settings, read from the environment (`HOMECORE_DATA`, `HOMECORE_HOST`, `HOMECORE_PORT`, `HOMECORE_LOCATION_NAME`, `HOMECORE_MDNS`,
+ * `HOMECORE_RECORDER_KEEP_DAYS`, `HOMECORE_PUBLIC_HOST`, `HOMECORE_TRUSTED_PROXIES`). */
 data class ServerConfig(
     val dataDir: Path,
     val host: String,
     val port: Int,
     val locationName: String,
+    /** Advertise `_homecore._tcp` over mDNS (`HOMECORE_MDNS`, default on; `0`/`false`/`off` disables). */
+    val mdns: Boolean = true,
+    /** Days of history the recorder keeps (`HOMECORE_RECORDER_KEEP_DAYS`, default 10; `0` disables the recorder). */
+    val recorderKeepDays: Int = 10,
+    /** Host put into pairing QR payloads (`HOMECORE_PUBLIC_HOST`); null = the host the admin's request used. */
+    val publicHost: String? = null,
+    /** Proxies whose `X-Forwarded-For` is believed (`HOMECORE_TRUSTED_PROXIES`, comma list of IPs). Loopback always is. */
+    val trustedProxies: Set<String> = emptySet(),
 ) {
     val integrationsFile: Path get() = dataDir.resolve("integrations.json")
+    val databaseFile: Path get() = dataDir.resolve("homecore.db")
 
     companion object {
         const val DEFAULT_PORT = 8123
@@ -20,6 +30,13 @@ data class ServerConfig(
             host = env.nonBlank("HOMECORE_HOST") ?: "0.0.0.0",
             port = env.nonBlank("HOMECORE_PORT")?.toIntOrNull() ?: DEFAULT_PORT,
             locationName = env.nonBlank("HOMECORE_LOCATION_NAME") ?: "Home",
+            mdns = env.nonBlank("HOMECORE_MDNS")?.lowercase() !in setOf("0", "false", "off", "no"),
+            recorderKeepDays = env.nonBlank("HOMECORE_RECORDER_KEEP_DAYS")?.toIntOrNull()?.coerceIn(0, 3650) ?: 10,
+            publicHost = env.nonBlank("HOMECORE_PUBLIC_HOST"),
+            trustedProxies = env.nonBlank("HOMECORE_TRUSTED_PROXIES")
+                ?.split(',')?.map { it.trim() }?.filter { it.isNotEmpty() }
+                ?.let { com.homecore.server.api.ClientAddress.validateTrustedProxies(it) }
+                .orEmpty(),
         )
 
         private fun Map<String, String>.nonBlank(key: String): String? = this[key]?.trim()?.takeIf { it.isNotEmpty() }

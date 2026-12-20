@@ -17,6 +17,9 @@ import kotlinx.serialization.json.JsonPrimitive
  *   `REDACTED`.
  */
 object Redaction {
+    /** What a redacted value looks like on the wire; a write that sends it back means "keep what is stored". */
+    const val REDACTED = "REDACTED"
+
     private val SECRET_KEY_PARTS = listOf(
         "password", "passwd", "secret", "token", "apikey", "privatekey", "credential", "authorization",
     )
@@ -30,7 +33,7 @@ object Redaction {
 
     fun string(value: String): String {
         val noUserinfo = URL_USERINFO.replace(value) { it.groupValues[1] }
-        return QUERY_SECRET.replace(noUserinfo) { it.groupValues[1] + "REDACTED" }
+        return QUERY_SECRET.replace(noUserinfo) { it.groupValues[1] + REDACTED }
     }
 
     fun isSecretKey(key: String): Boolean {

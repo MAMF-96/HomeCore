@@ -19,6 +19,7 @@ import androidx.compose.material.icons.rounded.Hub
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.RecordVoiceOver
 import com.homecore.smarthome.ui.components.Button
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -186,12 +187,15 @@ private fun SettingsMain(vm: SmartHomeViewModel, onOpenVoice: () -> Unit, onOpen
                         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
+                if (backend == BackendType.HOMECORE_SERVER) {
+                    HomeCoreServerIntro(vm, arabic = lang == "ar") { found -> host = found.host; httpPort = found.port.toString() }
+                }
                 if (backend != BackendType.LOCAL_HUB) {
                 OutlinedTextField(host, { host = it }, label = { Text(s.host) }, singleLine = true, modifier = Modifier.fillMaxWidth())
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(httpPort, { httpPort = it.filter(Char::isDigit) }, label = { Text(s.httpPort) }, singleLine = true,
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.weight(1f))
-                    OutlinedTextField(mqttPort, { mqttPort = it.filter(Char::isDigit) }, label = { Text(s.mqttPort) }, singleLine = true,
+                    if (backend != BackendType.HOMECORE_SERVER) OutlinedTextField(mqttPort, { mqttPort = it.filter(Char::isDigit) }, label = { Text(s.mqttPort) }, singleLine = true,
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.weight(1f))
                 }
                 if (backend == BackendType.HOMECORE_HUB) {
@@ -200,6 +204,11 @@ private fun SettingsMain(vm: SmartHomeViewModel, onOpenVoice: () -> Unit, onOpen
                 OutlinedTextField(token, { token = it }, label = { Text(s.apiToken) }, singleLine = true,
                     visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth())
                 SwitchRow(s.useTls, null, tls) { tls = it }
+                if (backend == BackendType.HOMECORE_SERVER) {
+                    ServerPairingRow(
+                        vm, arabic = lang == "ar", host = host, port = httpPort.toIntOrNull() ?: backend.defaultPort, tls = tls,
+                    ) { code -> vm.pairWithServer(host, httpPort.toIntOrNull() ?: backend.defaultPort, tls, code) }
+                }
                 Button(onClick = {
                     vm.setHubConfig(hub.copy(
                         backend = backend, host = host.trim(), httpPort = httpPort.toIntOrNull() ?: hub.httpPort, mqttPort = mqttPort.toIntOrNull() ?: hub.mqttPort,
@@ -286,5 +295,103 @@ private fun CameraDiscoverySection(vm: SmartHomeViewModel, arabic: Boolean) {
                 Text(if (arabic) "إظهار الكاميرات المتجاهلة (${cfg.dismissed.size})" else "Show dismissed cameras again (${cfg.dismissed.size})")
             }
         }
+    }
+}
+
+/** Settings → HomeCore Server: what it is, the connection state and (desktop) LAN discovery of `_homecore._tcp`. */
+@Composable
+private fun HomeCoreServerIntro(vm: SmartHomeViewModel, arabic: Boolean, onPick: (com.homecore.smarthome.platform.DiscoveredServer) -> Unit) {
+    val servers by vm.discoveredServers.collectAsState()
+    val busy by vm.serverBusy.collectAsState()
+    val connection by vm.connection.collectAsState()
+    val hub by vm.hubConfig.collectAsState()
+    Text(
+        if (arabic) "اتصل بخادم HomeCore (يعمل على Raspberry Pi أو حاسوب في المنزل). أقرن التطبيق برمز من صفحة الإقران في الخادم، أو الصق رمز وصول طويل الأمد."
+        else "Connect to a HomeCore server (a Raspberry Pi or PC at home). Pair with the code from the server's pairing screen, or paste a long-lived access token.",
+        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+    if (hub.backend == BackendType.HOMECORE_SERVER) {
+        val (label, color) = when (val c = connection) {
+            is com.homecore.smarthome.model.ConnectionState.Connected -> (if (arabic) "متصل" else "Connected") to HomeColors.Mint
+            is com.homecore.smarthome.model.ConnectionState.Connecting -> (if (arabic) "جارٍ الاتصال…" else "Connecting…") to HomeColors.Amber
+            is com.homecore.smarthome.model.ConnectionState.Error -> c.message to HomeColors.Coral
+            is com.homecore.smarthome.model.ConnectionState.AuthFailed ->
+                (if (arabic) "الخادم رفض الرمز. أقرن من جديد" else "The server rejected the token. Pair again.") to HomeColors.Coral
+            else -> (if (arabic) "غير متصل" else "Disconnected") to MaterialTheme.colorScheme.onSurfaceVariant
+        }
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Icon(com.homecore.smarthome.ui.theme.Lucide.Server, null, Modifier.size(14.dp), tint = color)
+            Text("${hub.host}:${hub.httpPort} · $label", style = MaterialTheme.typography.bodySmall, color = color)
+        }
+    }
+    if (vm.supportsServerDiscovery) {
+        com.homecore.smarthome.ui.components.PillButton(
+            if (busy) (if (arabic) "جارٍ البحث…" else "Searching…") else (if (arabic) "ابحث في الشبكة" else "Find servers on this network"),
+            onClick = { vm.discoverServers() }, icon = com.homecore.smarthome.ui.theme.Lucide.Radar,
+            style = com.homecore.smarthome.ui.components.PillStyle.Outline, enabled = !busy,
+        )
+        servers.forEach { server ->
+            GlassPanel(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).clickable { onPick(server) }, contentPadding = 12.dp, shape = RoundedCornerShape(12.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    com.homecore.smarthome.ui.components.IconTile(com.homecore.smarthome.ui.theme.Lucide.Server, MaterialTheme.colorScheme.primary, size = 32.dp, iconSize = 16.dp, radius = 10.dp)
+                    Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
+                        Text(server.name, fontWeight = FontWeight.SemiBold)
+                        Text("${server.host}:${server.port}" + (server.version?.let { " · v$it" } ?: ""), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    Icon(com.homecore.smarthome.ui.theme.Lucide.ChevronRight, null, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Pairing code (or the full `homecore://pair?…` QR text) → long-lived token, saved with the address above. Before the
+ * code is sent, a dialog names the server it goes to: a QR payload carries its own host, a typed code uses the address
+ * field. Nothing is claimed until the user confirms that address.
+ */
+@Composable
+private fun ServerPairingRow(
+    vm: SmartHomeViewModel,
+    arabic: Boolean,
+    host: String,
+    port: Int,
+    tls: Boolean,
+    onPair: (String) -> Unit,
+) {
+    var code by remember { mutableStateOf("") }
+    var confirming by remember { mutableStateOf<String?>(null) }
+    val busy by vm.serverBusy.collectAsState()
+    val status by vm.serverStatus.collectAsState()
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        OutlinedTextField(
+            code, { code = it.take(512) }, singleLine = true, modifier = Modifier.weight(1f),
+            label = { Text(if (arabic) "رمز الإقران أو رابط QR" else "Pairing code or QR link") },
+            placeholder = { Text("ABCD-1234") },
+        )
+        com.homecore.smarthome.ui.components.PillButton(
+            if (arabic) "إقران" else "Pair", onClick = { confirming = code.trim() }, icon = com.homecore.smarthome.ui.theme.Lucide.Link2,
+            enabled = !busy && code.isNotBlank(), large = true,
+        )
+    }
+    status?.let { Text(it.text, style = MaterialTheme.typography.bodySmall, color = if (it.isError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant) }
+    confirming?.let { value ->
+        val payload = com.homecore.smarthome.repository.HomeCoreServerProtocol.parsePairingPayload(value)
+        val target = payload?.let { "${it.host}:${it.port}" } ?: "${host.trim().ifEmpty { "?" }}:$port"
+        val scheme = if (tls) "https" else "http"
+        AlertDialog(
+            onDismissRequest = { confirming = null },
+            title = { Text(if (arabic) "تأكيد الإقران" else "Confirm pairing") },
+            text = {
+                Text(
+                    if (arabic) "سيُقرن التطبيق مع الخادم $scheme://$target. تأكد أن هذا خادم منزلك قبل المتابعة."
+                    else "The app will pair with the server at $scheme://$target. Make sure it is your home server before you continue.",
+                )
+            },
+            confirmButton = {
+                androidx.compose.material3.TextButton(onClick = { confirming = null; onPair(value) }) { Text(if (arabic) "إقران" else "Pair") }
+            },
+            dismissButton = { androidx.compose.material3.TextButton(onClick = { confirming = null }) { Text(if (arabic) "إلغاء" else "Cancel") } },
+        )
     }
 }

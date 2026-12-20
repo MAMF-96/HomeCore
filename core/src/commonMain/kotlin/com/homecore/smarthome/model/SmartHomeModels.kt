@@ -181,6 +181,8 @@ enum class BackendType(val label: String, val defaultPort: Int) {
     LOCAL_HUB("Local Hub", 0),
     HOME_ASSISTANT("Home Assistant", 8123),
     HOMECORE_HUB("HomeCore Hub", 8080),
+    /** A HomeCore server (`:server`, docs/SERVER.md) over its Home Assistant-compatible WebSocket API. */
+    HOMECORE_SERVER("HomeCore Server", 8123),
 }
 
 @Serializable
@@ -213,6 +215,9 @@ sealed interface ConnectionState {
     data object Connecting : ConnectionState
     data class Connected(val source: RepositorySource) : ConnectionState
     data class Error(val message: String) : ConnectionState
+
+    /** The server rejected the token (revoked, expired or unknown). Retrying cannot help: the app must pair again. */
+    data object AuthFailed : ConnectionState
 }
 
 class CommandFailedException(message: String) : Exception(message)

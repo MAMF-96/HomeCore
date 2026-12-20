@@ -21,6 +21,14 @@ import io.ktor.server.routing.post
 import io.ktor.server.routing.route
 import io.ktor.server.routing.Route
 import kotlinx.serialization.Serializable
+import com.homecore.server.auth.Principal
+import com.homecore.server.recorder.HistoryLimits
+import com.homecore.server.recorder.HistoryTooLargeException
+import com.homecore.smarthome.entity.StateMachine
+import io.ktor.server.auth.principal
+import kotlinx.datetime.Clock
+import kotlinx.datetime.Instant
+import kotlin.time.Duration.Companion.days
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
@@ -78,17 +86,10 @@ private fun Route.restRoutes(ctx: ServerContext) {
     post("/services/{domain}/{service}") {
         val domain = call.parameters["domain"].orEmpty()
         val service = call.parameters["service"].orEmpty()
-        val declared = call.request.headers[HttpHeaders.ContentLength]?.toLongOrNull()
-        if (declared != null && declared > MAX_REST_BODY_BYTES) {
+        val text = call.receiveLimitedText() ?: run {
             call.respondJson(HttpStatusCode.PayloadTooLarge, buildJsonObject { put("message", "Request body too large.") })
             return@post
         }
-        val bytes = call.receiveChannel().readRemaining(MAX_REST_BODY_BYTES + 1L).readByteArray()
-        if (bytes.size > MAX_REST_BODY_BYTES) {
-            call.respondJson(HttpStatusCode.PayloadTooLarge, buildJsonObject { put("message", "Request body too large.") })
-            return@post
-        }
-        val text = String(bytes, Charsets.UTF_8)
         val body = if (text.isBlank()) JsonObject(emptyMap())
         else runCatching { HomeCoreJson.parseToJsonElement(text) as? JsonObject }.getOrNull()
         if (body == null) {
@@ -111,7 +112,61 @@ private fun Route.restRoutes(ctx: ServerContext) {
     get("/config") {
         call.respondJson(HttpStatusCode.OK, configJson(ctx))
     }
+
+    get("/history/period") { historyPeriod(ctx, null) }
+    get("/history/period/{start}") { historyPeriod(ctx, call.parameters["start"]) }
+
+    post("/pairing/start") {
+        val principal = call.principal<Principal>()
+        if (principal == null || !principal.isAdmin) {
+            call.respondJson(HttpStatusCode.Forbidden, buildJsonObject { put("message", "Admin only.") })
+            return@post
+        }
+        // Never the Host header: a client-chosen host would end up in a QR code others trust.
+        val offer = ctx.pairing.start(principal, ctx.pairingHost, ctx.port)
+        call.respondJson(HttpStatusCode.OK, buildJsonObject {
+            put("code", offer.code)
+            put("payload", offer.payload)
+            put("expires_at", offer.expiresAt.toString())
+        })
+    }
 }
+
+/**
+ * `GET /api/history/period[/{start}]?filter_entity_id=a,b&end_time=…&minimal_response&no_attributes`. The span is
+ * clamped to [HistoryLimits.MAX_SPAN_DAYS], at most [HistoryLimits.MAX_ENTITY_IDS] entities are accepted, and a result
+ * over [HistoryLimits.MAX_ROWS] rows is refused with 400 (never silently truncated).
+ */
+private suspend fun io.ktor.server.routing.RoutingContext.historyPeriod(ctx: ServerContext, startParam: String?) {
+    val recorder = ctx.recorder ?: run {
+        call.respondJson(HttpStatusCode.NotFound, buildJsonObject { put("message", "Recorder is disabled.") })
+        return
+    }
+    suspend fun bad(message: String) = call.respondJson(HttpStatusCode.BadRequest, buildJsonObject { put("message", message) })
+    val now = Clock.System.now()
+    val start = if (startParam == null) now - 1.days else parseTime(startParam) ?: return bad("Invalid datetime")
+    val endParam = call.request.queryParameters["end_time"]
+    val end = if (endParam == null) start + 1.days else parseTime(endParam) ?: return bad("Invalid end_time")
+    if (end < start) return bad("end_time is before the start")
+    val ids = call.request.queryParameters["filter_entity_id"]
+        ?.split(',')?.map { it.trim().lowercase() }?.filter { it.isNotEmpty() }
+    if (ids != null && ids.size > HistoryLimits.MAX_ENTITY_IDS) return bad("At most ${HistoryLimits.MAX_ENTITY_IDS} entities per request")
+    if (ids != null && ids.any { !StateMachine.isValidEntityId(it) }) return bad("Invalid filter_entity_id")
+    val params = call.request.queryParameters
+    val rows = try {
+        recorder.statesDuring(
+            start, HistoryLimits.clampEnd(start, end), ids,
+            includeStartState = !params.contains("skip_initial_state"),
+            noAttributes = params.contains("no_attributes"),
+        )
+    } catch (e: HistoryTooLargeException) {
+        return bad(e.message ?: "History is too large")
+    }
+    call.respondJson(HttpStatusCode.OK, CompressedStates.restHistory(rows, params.contains("minimal_response"), params.contains("no_attributes")))
+}
+
+/** ISO-8601 instant; a `+` offset that arrived as a space (unencoded query) is accepted too. */
+fun parseTime(value: String): Instant? = runCatching { Instant.parse(value.trim().replace(' ', '+')) }.getOrNull()
 
 /** `GET /api/config` and the WebSocket `get_config` command share this shape. */
 fun configJson(ctx: ServerContext): JsonObject = buildJsonObject {
@@ -121,6 +176,15 @@ fun configJson(ctx: ServerContext): JsonObject = buildJsonObject {
     put("product", "HomeCore")
     put("time_zone", java.time.ZoneId.systemDefault().id)
     put("components", JsonArray(ctx.states().map { JsonPrimitive(it.entityId.substringBefore('.')) }.distinct().sortedBy { it.content }))
+}
+
+/** The request body as UTF-8 text, or null when it is larger than [MAX_REST_BODY_BYTES]. */
+suspend fun ApplicationCall.receiveLimitedText(): String? {
+    val declared = request.headers[HttpHeaders.ContentLength]?.toLongOrNull()
+    if (declared != null && declared > MAX_REST_BODY_BYTES) return null
+    val bytes = receiveChannel().readRemaining(MAX_REST_BODY_BYTES + 1L).readByteArray()
+    if (bytes.size > MAX_REST_BODY_BYTES) return null
+    return String(bytes, Charsets.UTF_8)
 }
 
 suspend fun ApplicationCall.respondJson(status: HttpStatusCode, body: JsonElement) {

@@ -35,6 +35,20 @@ interface PlatformServices {
     val haptics: HapticFeedback
     val voiceInput: VoiceInput
     val assistantIntents: AssistantIntentPublisher
+    /** Finds HomeCore servers on the LAN (`_homecore._tcp`); platforms without mDNS support return none. */
+    val serverDiscovery: ServerDiscovery get() = NoServerDiscovery
+}
+
+/** A HomeCore server seen on the LAN. */
+data class DiscoveredServer(val name: String, val host: String, val port: Int, val version: String?)
+
+fun interface ServerDiscovery {
+    /** Browses for [timeoutMs] and returns what answered (empty when unsupported or nothing found). */
+    suspend fun discover(timeoutMs: Long): List<DiscoveredServer>
+}
+
+object NoServerDiscovery : ServerDiscovery {
+    override suspend fun discover(timeoutMs: Long): List<DiscoveredServer> = emptyList()
 }
 
 object NoOpHaptics : HapticFeedback {

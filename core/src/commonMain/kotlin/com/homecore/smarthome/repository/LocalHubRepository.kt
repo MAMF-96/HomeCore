@@ -191,6 +191,9 @@ class LocalHubRepository(
 
     // ------------------------------------------------------------------ integration management
 
+    /** The configured integrations right now (synchronous; [integrations] follows asynchronously with health). */
+    fun integrationConfigs(): List<IntegrationConfig> = state.value.integrations
+
     suspend fun addIntegration(c: IntegrationConfig): IntegrationConfig {
         val cfg = c.copy(id = c.id.ifBlank { newId(c.kind.name.lowercase()) })
         mutate { s -> s.copy(integrations = s.integrations.filterNot { it.id == cfg.id } + cfg) }

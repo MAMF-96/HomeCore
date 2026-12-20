@@ -57,6 +57,23 @@ class TokenStore(
     @Synchronized
     fun count(): Int = document.tokens.size
 
+    /** Stored tokens without their secrets (the hash never leaves this class). */
+    @Synchronized
+    fun list(): List<LegacyTokenInfo> = document.tokens.map { LegacyTokenInfo(idOf(it), it.name, it.createdAt) }
+
+    /**
+     * Removes the token with [id] (from [list]). Returns the SHA-256 of the removed token (so sessions that use it can
+     * be closed), or null when no such token exists. Persists before the in-memory list changes.
+     */
+    @Synchronized
+    fun remove(id: String): String? {
+        val record = document.tokens.firstOrNull { idOf(it) == id } ?: return null
+        val next = TokenDocument(document.tokens.filter { it !== record })
+        store.write(KEY, json.encodeToString(TokenDocument.serializer(), next))
+        document = next
+        return record.sha256
+    }
+
     private fun load(): TokenDocument {
         val raw = store.read(KEY) ?: return TokenDocument()
         return try {
@@ -78,11 +95,16 @@ class TokenStore(
         const val OWNER_NAME = "owner"
         private const val KEY = "server.tokens"
 
+        /** Stable id of a stored token: derived from its digest, so it is not the secret and survives restarts. */
+        internal fun idOf(record: TokenRecord): String = "legacy-" + sha256Hex("id:" + record.sha256).take(24)
+
         fun sha256Hex(raw: String): String =
             MessageDigest.getInstance("SHA-256").digest(raw.toByteArray(StandardCharsets.UTF_8))
                 .joinToString("") { "%02x".format(it) }
     }
 }
+
+data class LegacyTokenInfo(val id: String, val name: String, val createdAt: String)
 
 @Serializable
 internal data class TokenRecord(val name: String, val sha256: String, val createdAt: String)

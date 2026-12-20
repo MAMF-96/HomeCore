@@ -12,24 +12,108 @@ HOMECORE_DATA=./data server/build/install/server/bin/server
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `HOMECORE_DATA` | `./data` | Data dir: `server.tokens.json`, `owner_token.txt`, `integrations.json` (input), hub state and registries |
+| `HOMECORE_DATA` | `./data` | Data dir: `server.auth.json`, `server.tokens.json`, `setup_code.txt` (only until onboarding), `integrations.json` (input), hub state and registries |
 | `HOMECORE_HOST` | `0.0.0.0` | Bind address |
 | `HOMECORE_PORT` | `8123` | HTTP and WebSocket port |
-| `HOMECORE_LOCATION_NAME` | `Home` | Reported by `get_config` / `GET /api/config` |
+| `HOMECORE_LOCATION_NAME` | `Home` | Reported by `get_config` / `GET /api/config`, and the mDNS instance name |
+| `HOMECORE_MDNS` | on | `0`/`false`/`off` stops advertising `_homecore._tcp` over mDNS |
+| `HOMECORE_RECORDER_KEEP_DAYS` | `10` | Days of history kept in `data/homecore.db`; `0` disables the recorder |
+| `HOMECORE_PUBLIC_HOST` | this machine's LAN address | Host written into pairing QR payloads (set it when the server sits behind NAT or a proxy). The `Host` header of a request is never used |
+| `HOMECORE_TRUSTED_PROXIES` | empty | Comma list of proxy IPs whose `X-Forwarded-For` is believed for rate limits. Loopback is always believed; the rightmost address that is not a listed proxy counts as the client |
 
 `GET /healthz` answers `{"status":"ok","version":"…"}` without authentication.
 
-## Owner token
+## Setup code and owner token
 
-On the first start, when no token exists, the server creates an `owner` token and writes it to
-`data/owner_token.txt` (mode `0600`). Only the path is printed, so the token never reaches the logs; it is echoed to
-the terminal only when the server runs on an interactive console. Read the file, store the token in a password
-manager and delete the file. Only the SHA-256 is kept in `data/server.tokens.json`. If the token is lost, stop the
-server, delete `data/server.tokens.json` and start again: a new owner token is written (this invalidates every earlier
-token). A corrupt token file stops the server with an explicit error instead of silently resetting.
+Onboarding is protected by a one-time **setup code**. While no user exists, the server writes a random code to
+`data/setup_code.txt` (mode `0600`) and prints that path; the code itself is echoed only when the server runs on an
+interactive console, never into `docker logs`. Onboarding must send it as `setup_code`. The file is deleted once the
+owner exists, and a leftover file is removed at the next start after onboarding. Only the SHA-256 of the code is kept in
+memory; a restart before onboarding issues a new code.
+
+The legacy `owner` token still works: it is written to `data/owner_token.txt` (mode `0600`) on the first start, and it
+is accepted as a Bearer credential for onboarding in place of the setup code. Only the path is printed, so the token
+never reaches the logs. Read the file, store the token in a password manager and delete the file. Only the SHA-256 is
+kept in `data/server.tokens.json`. If the token is lost, stop the server, delete `data/server.tokens.json` and start
+again: a new owner token is written (this invalidates every earlier token). A corrupt token file stops the server with
+an explicit error instead of silently resetting.
 
 The data directory is created `0700` and its files `0600` (where the filesystem supports POSIX permissions); keep it
 out of backups you share and out of version control (`/data/` and `/server/data/` are in `.gitignore`).
+
+## Users, onboarding and tokens
+
+On a fresh install create the owner (allowed only while no user exists, with the setup code; afterwards it answers `403`):
+
+```sh
+curl -s -X POST -H "Content-Type: application/json" \
+     -d '{"name":"Alice","username":"alice","password":"a long passphrase","client_id":"http://cli/","setup_code":"<from data/setup_code.txt>"}' \
+     $HC/api/onboarding/users                                     # {"auth_code":"…"} (single use, 10 min)
+curl -s -d grant_type=password -d username=alice -d "password=a long passphrase" -d client_id=http://cli/ \
+     $HC/auth/token        # {"access_token":"…","token_type":"Bearer","expires_in":1800,"refresh_token":"…"}
+curl -s -d grant_type=refresh_token -d refresh_token=<REFRESH> -d client_id=http://cli/ $HC/auth/token
+curl -s -d token=<REFRESH> $HC/auth/revoke                         # revokes it and its access tokens
+```
+
+`/auth/token` also takes `grant_type=authorization_code` (`code` from onboarding). Access tokens live 30 minutes and are
+kept in memory only (after a restart, use the refresh token). A refresh token unused for 90 days expires. Five failed
+sign-ins in a row block that username with exponential back-off (30 s, doubling, at most 15 minutes); a success resets
+it. Long-lived tokens come from the WebSocket command `auth/long_lived_access_token` (`client_name`, optional `lifespan`
+in days, default 3650); each user may hold 50 of them. Users and token hashes are in `data/server.auth.json`: passwords
+as salted PBKDF2-HMAC-SHA256 (310 000 iterations), tokens as SHA-256 only. Login, onboarding and revoke are limited to
+10 attempts per minute per client address (`429`).
+
+Token management over the WebSocket: `auth/list_tokens` lists tokens without their secrets (an owner sees all, anyone
+else their own); `auth/revoke_token` `{token_id}` revokes one (an owner may revoke any, others only their own). `POST
+/auth/revoke` with `token` revokes an access, refresh or long-lived token. Every open WebSocket session that uses a
+revoked token is closed with `auth_invalid`. An open session re-checks its token before each command and every 60 s, so
+expiry and disabling take effect too.
+
+Roles: `owner` (the onboarded user), `admin`, `user`. Only owner/admin may run `homecore/integrations/*`,
+`homecore/users/*` and `POST /api/pairing/start`; a `user` gets `unauthorized` (WebSocket) or `403` (REST). Users are
+added with `homecore/users/create` (`username`, `password`, `name`, `role` = `user`|`admin`; only the owner creates admins)
+and listed with `homecore/users/list`. The owner token from `owner_token.txt` keeps working and acts as the owner; once
+a user exists no new owner token is created at start.
+
+## QR pairing
+
+```sh
+curl -s -X POST -H "Authorization: Bearer $TOKEN" $HC/api/pairing/start
+# {"code":"7K2Q-M9XA","payload":"homecore://pair?host=192.168.1.5&port=8123&code=7K2Q-M9XA","expires_at":"…"}
+curl -s -X POST -H "Content-Type: application/json" -d '{"code":"7K2Q-M9XA","device_name":"Pixel"}' $HC/api/pairing/claim
+# {"access_token":"<long-lived token>","token_type":"Bearer",…}
+```
+
+Show `payload` as a QR code (or read the code out). A code is valid 5 minutes, works once (case, spaces and dashes are
+ignored) and gives a long-lived token of the admin who started the pairing. The claim may pass `"role"` (`user` by
+default, or `admin`/`owner` when the starter has that role; never more than the starter has). Paired tokens last one
+year. The code is used up only once the token exists: a claim refused for the token cap leaves it valid. Claims are
+limited to 5 per minute per address; failed claims are limited to 30 per minute overall. The app's Settings → HomeCore
+Server asks for confirmation of the target address before it claims a code.
+
+## Discovery (mDNS)
+
+The server advertises `_homecore._tcp` (TXT `version`, `path=/api/websocket`, `name`) on its first LAN IPv4 interface
+with JmDNS. Failure is logged and ignored. In Docker it needs `network_mode: host` (the compose file uses it).
+
+## History (recorder)
+
+State changes and other bus events are written to `data/homecore.db` (SQLite, WAL) in batches by one writer coroutine
+(at most one commit per second). Schema v1: `states_meta`, `state_attributes` (deduplicated JSON), `states`,
+`event_types`, `events`; timestamps are epoch seconds as in Home Assistant. Everything is redacted before it is stored.
+Rows older than `HOMECORE_RECORDER_KEEP_DAYS` (10) are purged two minutes after start and then every 12 hours.
+
+```sh
+curl -s -H "Authorization: Bearer $TOKEN" \
+  "$HC/api/history/period/2026-12-20T00:00:00Z?filter_entity_id=switch.kitchen&end_time=2026-12-21T00:00:00Z"
+```
+
+REST answers HA's shape (one list of state objects per entity; flags `minimal_response`, `no_attributes`,
+`skip_initial_state`). WebSocket `history/history_during_period` (`start_time`, `end_time`, `entity_ids`,
+`include_start_time_state`, `minimal_response`, `no_attributes`) answers the compressed `{entity_id: [{s, a, lu, lc}]}`.
+A query covers at most 31 days (a longer span is cut to 31 days), at most 100 entities, and at most 50 000 rows. A query over
+the row cap, or with malformed input, is an error (`400` over REST, `too_large` / `invalid_entity_ids` over WebSocket),
+never a silently truncated result.
 
 ## TLS and exposure
 
@@ -49,7 +133,7 @@ Unexpected errors answer with a generic message; details are only in the server 
 
 ```sh
 docker compose -f server/docker-compose.yml up -d --build
-docker compose -f server/docker-compose.yml exec homecore cat /data/owner_token.txt   # first start: owner token
+docker compose -f server/docker-compose.yml exec homecore cat /data/setup_code.txt   # first start: setup code
 ```
 
 The image is built from the repository root (`server/Dockerfile`, multi-stage: `gradle :server:installDist`, then
@@ -106,9 +190,31 @@ replies `auth_ok` or `auth_invalid` and closes on failure.
 ```
 
 Commands: `get_states`, `get_services`, `call_service` (`domain`, `service`, `service_data`, `target`),
-`subscribe_events` (`event_type` optional), `unsubscribe_events` (`subscription`), `ping`, `get_config`.
+`subscribe_events` (`event_type` optional), `subscribe_entities` (`entity_ids` optional), `unsubscribe_events`
+(`subscription`, also ends `subscribe_entities`), `ping`, `get_config`, `auth/current_user`,
+`auth/long_lived_access_token`, `history/history_during_period`, `config/{area,device,entity}_registry/list`; admin only:
+`homecore/integrations/list|upsert|remove`, `homecore/users/list|create`.
 Errors come back as `{"id":…,"type":"result","success":false,"error":{"code":"…","message":"…"}}` with codes
-`invalid_format`, `unknown_command`, `not_found`, `service_failed`, `unknown_error`.
+`invalid_format`, `unknown_command`, `not_found`, `service_failed`, `unauthorized`, `not_supported`, `unknown_error`.
+
+`subscribe_entities` uses HA's compressed format: first `{"a":{entity_id:{"s","a","c","lc","lu"}}}`, then events with
+`c` (`{entity_id:{"+":{changed s/a/c/lc/lu},"-":{"a":[removed attribute keys]}}}`), `a` (new entities) and `r`
+(removed entity ids). Diffs are computed against what the subscription last sent; quick bursts can be coalesced.
+
+Device registry entries carry HomeCore extensions (`hc_legacy_type`, `hc_protocol`, `hc_address`, `hc_name_ar`) that
+the app uses to rebuild its device cards.
+
+### Integrations from the WebSocket (admin)
+
+```text
+> {"id":10,"type":"homecore/integrations/upsert","config":{"id":"mqtt-main","kind":"MQTT","name":"Broker","host":"192.168.1.10","username":"hc","password":"…"}}
+> {"id":11,"type":"homecore/integrations/list"}     # configs without passwords, plus has_password, health, device_count
+> {"id":12,"type":"homecore/integrations/remove","entry_id":"mqtt-main"}
+```
+
+Changes are persisted in the hub state (`data/local_hub_state_json.json`). An update without `password` keeps the
+stored one. Entries listed in `integrations.json` are re-applied at every start and override WebSocket edits of the
+same `id`.
 
 ## REST API (`/api/`)
 
@@ -135,8 +241,17 @@ password are covered; the cost is that a URL with a later `@` in its path or que
 parameters (`pwd`, `pass`, `password`, `token`, `key`, `apikey`, `auth`, `sig`, `user`, `loginuse`, `loginpas`, …) get
 the value `REDACTED`. Integration configs (with passwords) are never exposed by the API.
 
+## The app as a client
+
+Settings → Hub → **HomeCore Server**: enter host and port (desktop can also search the LAN over mDNS), then either type
+the pairing code / paste the `homecore://pair?…` text and press **Pair**, or paste a long-lived token and **Save**. The
+app (`ServerSmartHomeRepository` in `:core`) authenticates on `/api/websocket`, reads the registries, follows
+`subscribe_entities` and sends commands as `call_service`; it reconnects with back-off (1 s to 30 s). Scenes and
+automations are not edited from the app in this mode yet, and cameras whose URLs need credentials do not play
+(the server redacts them).
+
 ## Not in this milestone
 
-M0.3 covers the WebSocket and REST basics, the owner token, `integrations.json`, redaction, Docker and this guide.
-Still open in `docs/ARCHITECTURE-SERVER.md`: users and roles, QR pairing and onboarding, JmDNS advertising, the SQLite
-recorder (history and logbook), systemd units, the legacy `/api/v1` facade and `subscribe_entities`.
+Still open in `docs/ARCHITECTURE-SERVER.md`: the `homecore.yaml` config loader, systemd units, the legacy `/api/v1`
+facade, logbook and statistics, rotating refresh tokens, per-area/entity ACLs, TLS certificate pinning in pairing,
+QR scanning in the app (the payload is typed or pasted), and mDNS browsing on Android/iOS (desktop only).
