@@ -70,6 +70,45 @@ import kotlin.test.assertTrue
  * Run with LOCAL_HUB_LIVE=1 (see scripts in the PR description); skipped otherwise.
  */
 class LocalHubLiveTest {
+    /** Same hub on the entity layer (M0.2): devices are projected from entities, commands go through services. */
+    @Test
+    fun localHubOnEntityLayer() {
+        if (System.getenv("LOCAL_HUB_LIVE") != "1") return
+        runBlocking {
+            val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+            val http = HttpClient(CIO) { expectSuccess = false; install(HttpTimeout) { requestTimeoutMillis = 6_000 } }
+            val prefs = java.util.prefs.Preferences.userRoot().node("homecore-livetest-entity-${System.nanoTime()}")
+            try {
+                val hub = LocalHubRepository(scope, DebugLogger(), SettingsPreferencesStorage(PreferencesSettings(prefs)), http, useEntityLayer = true) {}
+                val rt = assertNotNull(hub.entityRuntime)
+                hub.connect()
+                hub.addIntegration(IntegrationConfig("", IntegrationKind.MQTT, "Broker", "127.0.0.1"))
+                hub.addIntegration(IntegrationConfig("", IntegrationKind.SHELLY, "Shelly", "127.0.0.1", port = 8081))
+                val bulb = withTimeout(15_000) { hub.devices.first { l -> l.any { it.name == "Kitchen Bulb" && it.isOnline } } }.first { it.name == "Kitchen Bulb" }
+                assertEquals(DeviceType.LIGHT, bulb.type)
+                withTimeout(15_000) { hub.entities.first { "light.kitchen_bulb" in it && it.keys.any { k -> k.startsWith("sensor.hall_sensor_") } } }
+                println("✓ entities: ${hub.entities.value.keys.sorted()}")
+
+                hub.sendCommand(DeviceCommand(bulb.id, isOn = true, brightness = 40)).getOrThrow()
+                withTimeout(15_000) {
+                    hub.entities.first { m -> m["light.kitchen_bulb"]?.let { it.state == "on" && it.attributes["brightness"]?.jsonPrimitive?.int == 102 } == true }
+                }
+                withTimeout(15_000) { hub.devices.first { l -> l.any { it.id == bulb.id && it.isOn && it.brightness == 40 } } }
+                println("✓ light.turn_on via services → bulb 40 % (102/255)")
+
+                rt.services.call("light", "turn_off", buildJsonObject { put("entity_id", "light.kitchen_bulb") }).getOrThrow()
+                withTimeout(15_000) { hub.entities.first { it["light.kitchen_bulb"]?.state == "off" } }
+                println("✓ light.turn_off service call")
+
+                hub.disconnect()
+                withTimeout(5_000) { hub.entities.first { it.isEmpty() } }
+                assertTrue(rt.registries.entity("light.kitchen_bulb") != null, "registry keeps the entity")
+            } finally {
+                scope.cancel(); http.close(); prefs.removeNode()
+            }
+        }
+    }
+
     @Test
     fun localHubDrivesRealProtocols() {
         if (System.getenv("LOCAL_HUB_LIVE") != "1") return

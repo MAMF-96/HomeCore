@@ -166,9 +166,10 @@ private fun LogLine(e: DebugLogEntry, open: Boolean, onClick: () -> Unit) {
             fontFamily = com.homecore.smarthome.ui.theme.mono, fontSize = 11.sp, color = color,
             fontWeight = if (e.direction == LogDirection.ERROR) FontWeight.Bold else FontWeight.Normal,
         )
-        if (open && e.payload != null) {
+        val payload = e.payload
+        if (open && payload != null) {
             Text(
-                e.payload, fontFamily = com.homecore.smarthome.ui.theme.mono, fontSize = 10.sp, color = Color(0xFFCFD8EA),
+                payload, fontFamily = com.homecore.smarthome.ui.theme.mono, fontSize = 10.sp, color = Color(0xFFCFD8EA),
                 modifier = Modifier.fillMaxWidth().heightIn(max = 320.dp).padding(start = 12.dp, top = 2.dp, bottom = 4.dp)
                     .background(Color.White.copy(alpha = 0.04f)).padding(6.dp),
             )

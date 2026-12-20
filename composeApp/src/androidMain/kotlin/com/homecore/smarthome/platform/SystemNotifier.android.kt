@@ -7,18 +7,11 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.pm.PackageManager
-import android.net.ConnectivityManager
-import android.net.Network
-import android.net.NetworkCapabilities
-import android.net.NetworkRequest
 import android.os.Build
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import com.homecore.smarthome.HomeCoreApplication
 import com.homecore.smarthome.media.AndroidAppContext
-import kotlinx.coroutines.channels.awaitClose
-import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.callbackFlow
 
 private const val CHANNEL_ID = "camera_discovery"
 private const val CHANNEL_NAME = "Camera discovery"
@@ -62,20 +55,3 @@ private class AndroidSystemNotifier : SystemNotifier {
 }
 
 actual fun createSystemNotifier(): SystemNotifier = AndroidSystemNotifier()
-
-actual fun networkChanges(): Flow<String?> = callbackFlow {
-    trySend(localIpv4())
-    val cm = runCatching { AndroidAppContext.context.getSystemService(ConnectivityManager::class.java) }.getOrNull()
-    val callback = object : ConnectivityManager.NetworkCallback() {
-        override fun onAvailable(network: Network) { trySend(localIpv4()) }
-        override fun onLost(network: Network) { trySend(localIpv4()) }
-        override fun onLinkPropertiesChanged(network: Network, linkProperties: android.net.LinkProperties) { trySend(localIpv4()) }
-    }
-    // Like LanNetworkBinder: camera hotspots have no internet, so do not require it.
-    val request = NetworkRequest.Builder()
-        .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
-        .removeCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
-        .build()
-    val registered = cm != null && runCatching { cm.registerNetworkCallback(request, callback) }.isSuccess
-    awaitClose { if (registered) runCatching { cm?.unregisterNetworkCallback(callback) } }
-}

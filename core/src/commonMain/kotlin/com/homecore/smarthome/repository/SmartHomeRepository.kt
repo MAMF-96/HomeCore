@@ -7,8 +7,11 @@ import com.homecore.smarthome.model.DiscoveredDevice
 import com.homecore.smarthome.model.RepositorySource
 import com.homecore.smarthome.model.SmartDevice
 import com.homecore.smarthome.model.SmartScene
+import com.homecore.smarthome.entity.EntityState
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 
 interface SmartHomeRepository {
     val source: RepositorySource
@@ -16,6 +19,12 @@ interface SmartHomeRepository {
     val scenes: StateFlow<List<SmartScene>>
     val automations: StateFlow<List<AutomationRule>>
     val connectionState: StateFlow<ConnectionState>
+
+    /**
+     * Entity-layer view of the home (entity id → state, Home Assistant style). Empty for backends that are
+     * not on the entity layer (yet), and for the Local Hub unless its entity layer is enabled.
+     */
+    val entities: StateFlow<Map<String, EntityState>> get() = NO_ENTITIES
 
     /** Called when this repository becomes the active source. */
     suspend fun connect()
@@ -45,5 +54,7 @@ interface SmartHomeRepository {
     suspend fun saveScene(scene: SmartScene): Result<Unit> = unsupported()
     suspend fun deleteScene(sceneId: String): Result<Unit> = unsupported()
 }
+
+private val NO_ENTITIES: StateFlow<Map<String, EntityState>> = MutableStateFlow<Map<String, EntityState>>(emptyMap()).asStateFlow()
 
 private fun unsupported(): Result<Unit> = Result.failure(UnsupportedOperationException("Not supported by this backend"))

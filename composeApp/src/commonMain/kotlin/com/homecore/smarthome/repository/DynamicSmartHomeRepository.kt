@@ -66,6 +66,7 @@ class DynamicSmartHomeRepository(
     override val scenes: StateFlow<List<SmartScene>> = follow { it.scenes }
     override val automations: StateFlow<List<AutomationRule>> = follow { it.automations }
     override val connectionState: StateFlow<ConnectionState> = follow { it.connectionState }
+    override val entities: StateFlow<Map<String, com.homecore.smarthome.entity.EntityState>> = follow { it.entities }
 
     init {
         scope.launch {

@@ -4,6 +4,10 @@ import com.homecore.smarthome.automation.AutomationEngine
 import com.homecore.smarthome.debug.DebugLogger
 import com.homecore.smarthome.debug.LogChannel
 import com.homecore.smarthome.debug.LogDirection
+import com.homecore.smarthome.entity.EntityRuntime
+import com.homecore.smarthome.entity.EntityState
+import com.homecore.smarthome.entity.LegacyIntegrationBridge
+import com.homecore.smarthome.entity.ServiceTarget
 import com.homecore.smarthome.integration.Integration
 import com.homecore.smarthome.integration.LanScanner
 import com.homecore.smarthome.integration.camera.CameraIntegration
@@ -33,6 +37,7 @@ import com.homecore.smarthome.model.SmartScene
 import com.homecore.smarthome.model.apply
 import com.homecore.smarthome.platform.localIpv4
 import com.homecore.smarthome.storage.PreferencesStorage
+import com.homecore.smarthome.storage.asKeyValueStore
 import io.ktor.client.HttpClient
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -61,6 +66,10 @@ import kotlin.random.Random
  * Standalone hub: the app itself is the smart-home server. It speaks MQTT (Zigbee2MQTT, Tasmota,
  * HA-discovery devices), Shelly, Tasmota and ESPHome directly, keeps scenes/automations/rooms on
  * the device and runs automations locally. No Home Assistant, no cloud.
+ *
+ * With [useEntityLayer] (off by default) the integrations also run on the entity layer
+ * ([EntityRuntime] + [LegacyIntegrationBridge]): [entities] is filled, [devices] is projected from the
+ * entities and commands go through the standard services (`light.turn_on`, `climate.set_temperature`…).
  */
 @OptIn(ExperimentalCoroutinesApi::class)
 class LocalHubRepository(
@@ -68,6 +77,8 @@ class LocalHubRepository(
     private val logger: DebugLogger,
     private val storage: PreferencesStorage,
     private val http: HttpClient,
+    /** Run the hub on the entity layer (Phase 0 preview; off by default). */
+    private val useEntityLayer: Boolean = false,
     private val notify: (String) -> Unit,
 ) : SmartHomeRepository {
 
@@ -85,7 +96,15 @@ class LocalHubRepository(
         else combine(m.values.map { it.devices }) { lists -> lists.flatMap { it } }
     }.stateIn(scope, SharingStarted.Eagerly, emptyList())
 
-    override val devices: StateFlow<List<SmartDevice>> = combine(rawDevices, state) { list, st ->
+    /** Entity layer (null unless [useEntityLayer]); registries persist in the same storage as the hub state. */
+    val entityRuntime: EntityRuntime? = if (useEntityLayer) EntityRuntime(storage.asKeyValueStore(), onWarning = { logger.log(LogChannel.SYSTEM, LogDirection.INFO, it, source = source) }) else null
+    private val bridge: LegacyIntegrationBridge? = entityRuntime?.let {
+        LegacyIntegrationBridge(scope, running, it.states, it.registries, it.services).also { b -> b.start() }
+    }
+
+    override val entities: StateFlow<Map<String, EntityState>> = entityRuntime?.states?.states ?: super.entities
+
+    override val devices: StateFlow<List<SmartDevice>> = combine(bridge?.devices ?: rawDevices, state) { list, st ->
         list.mapNotNull { d ->
             val o = st.overrides[d.id] ?: return@mapNotNull d
             if (o.hidden) null else d.copy(name = o.name ?: d.name, nameAr = o.name ?: d.nameAr, room = o.room ?: d.room)
@@ -185,6 +204,7 @@ class LocalHubRepository(
 
     suspend fun removeIntegration(id: String) {
         lifecycle.withLock { stopIntegration(id) }
+        entityRuntime?.registries?.removeIntegration(id)
         mutate { s -> s.copy(integrations = s.integrations.filterNot { it.id == id }, overrides = s.overrides.filterKeys { !it.startsWith("$id:") }) }
     }
 
@@ -209,7 +229,14 @@ class LocalHubRepository(
         if (!device.isControllable && command.cameraAction == null) throw CommandFailedException("${device.name} is read-only")
         if (!device.isOnline) throw CommandFailedException("${device.name} is offline")
         val integration = running.value[device.id.substringBefore(':')] ?: throw CommandFailedException("Integration for ${device.name} is stopped")
-        integration.send(device, command).getOrElse { throw CommandFailedException("${device.name}: ${it.message}") }
+        if (bridge != null && entityRuntime != null) {
+            val (domain, service, data) = LegacyIntegrationBridge.serviceCallFor(device, command)
+                ?: throw CommandFailedException("${device.name}: nothing to do")
+            val entityId = bridge.mainEntityOf(device.id) ?: throw CommandFailedException("${device.name} has no entity")
+            entityRuntime.services.call(domain, service, data, ServiceTarget.entities(entityId)).getOrThrow()
+        } else {
+            integration.send(device, command).getOrElse { throw CommandFailedException("${device.name}: ${it.message}") }
+        }
         device.apply(command)
     }
 

@@ -11,6 +11,9 @@ import kotlinx.cinterop.ExperimentalForeignApi
 import kotlinx.cinterop.addressOf
 import kotlinx.cinterop.convert
 import kotlinx.cinterop.usePinned
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flow
 
 actual fun httpEngineFactory(): HttpClientEngineFactory<*> = Darwin
 
@@ -30,4 +33,12 @@ actual fun secureRandomBytes(n: Int): ByteArray {
         }
     }
     return out
+}
+
+// iOS has no cheap reachability callback from common Kotlin: poll (localIpv4() is null there until getifaddrs is bound).
+actual fun networkChanges(): Flow<String?> = flow {
+    while (true) {
+        emit(localIpv4())
+        delay(30_000)
+    }
 }

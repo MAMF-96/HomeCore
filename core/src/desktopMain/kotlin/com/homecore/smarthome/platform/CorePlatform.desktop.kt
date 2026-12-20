@@ -1,12 +1,14 @@
 package com.homecore.smarthome.platform
 
 import io.ktor.client.engine.HttpClientEngineFactory
-import io.ktor.client.engine.okhttp.OkHttp
+import io.ktor.client.engine.cio.CIO
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flow
 
-actual fun httpEngineFactory(): HttpClientEngineFactory<*> = OkHttp
+actual fun httpEngineFactory(): HttpClientEngineFactory<*> = CIO
 
 actual fun currentTimeMillis(): Long = System.currentTimeMillis()
-
 
 actual fun localIpv4(): String? = runCatching {
     java.net.NetworkInterface.getNetworkInterfaces().toList()
@@ -21,3 +23,10 @@ actual fun localIpv4(): String? = runCatching {
 private val secureRandom by lazy { java.security.SecureRandom() }
 
 actual fun secureRandomBytes(n: Int): ByteArray = ByteArray(n).also { secureRandom.nextBytes(it) }
+
+actual fun networkChanges(): Flow<String?> = flow {
+    while (true) {
+        emit(localIpv4())
+        delay(30_000)
+    }
+}

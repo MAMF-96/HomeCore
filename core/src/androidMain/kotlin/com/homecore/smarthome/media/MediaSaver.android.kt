@@ -25,6 +25,8 @@ import java.io.RandomAccessFile
 object AndroidAppContext {
     @SuppressLint("StaticFieldLeak") // application context only
     lateinit var context: Context
+
+    val isInitialized: Boolean get() = ::context.isInitialized
 }
 
 actual object MediaSaver {
@@ -33,7 +35,7 @@ actual object MediaSaver {
 
     private val ctx get() = AndroidAppContext.context
 
-    actual fun newTempFile(): TempMediaFile = AndroidTempFile(File.createTempFile("homecore-rec", ".movi", ctx.cacheDir))
+    actual fun newTempFile(): TempMediaFile = AndroidTempFile(File.createTempFile("homecore-rec", ".movi", if (AndroidAppContext.isInitialized) ctx.cacheDir else null))
 
     actual suspend fun savePhoto(fileName: String, jpeg: ByteArray): SavedMedia =
         save(fileName, "image/jpeg", Environment.DIRECTORY_PICTURES) { it.write(jpeg) }

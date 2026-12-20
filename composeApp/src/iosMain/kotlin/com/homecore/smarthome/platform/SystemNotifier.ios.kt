@@ -1,8 +1,5 @@
 package com.homecore.smarthome.platform
 
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.flow
 import platform.UserNotifications.UNAuthorizationOptionAlert
 import platform.UserNotifications.UNAuthorizationOptionSound
 import platform.UserNotifications.UNMutableNotificationContent
@@ -25,11 +22,3 @@ private object IosSystemNotifier : SystemNotifier {
 }
 
 actual fun createSystemNotifier(): SystemNotifier = IosSystemNotifier
-
-// iOS has no cheap reachability callback from common Kotlin: poll (localIpv4() is null there until getifaddrs is bound).
-actual fun networkChanges(): Flow<String?> = flow {
-    while (true) {
-        emit(localIpv4())
-        delay(30_000)
-    }
-}

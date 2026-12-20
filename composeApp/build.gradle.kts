@@ -49,6 +49,8 @@ kotlin {
         val desktopMain by getting
 
         commonMain.dependencies {
+            implementation(projects.core)
+
             implementation(compose.runtime)
             implementation(compose.foundation)
             implementation(compose.material3)

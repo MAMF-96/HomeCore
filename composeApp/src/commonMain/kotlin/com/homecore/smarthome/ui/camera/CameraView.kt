@@ -97,7 +97,7 @@ fun CameraView(device: SmartDevice, modifier: Modifier = Modifier, muted: Boolea
             stream != null && device.streamKind == CameraStreamKind.MJPEG -> MjpegView(stream, Modifier.fillMaxSize(), contentScale, credentialHost = device.ipAddress)
             stream != null && (device.streamKind == CameraStreamKind.RTSP || device.streamKind == CameraStreamKind.HLS) ->
                 NativeVideoPlayer(stream, muted, Modifier.fillMaxSize(), device.snapshotUrl, paused = pvPaused)
-            device.snapshotUrl != null -> SnapshotView(device.snapshotUrl, 1_000, Modifier.fillMaxSize(), contentScale, credentialHost = device.ipAddress)
+            device.snapshotUrl != null -> SnapshotView(device.snapshotUrl!!, 1_000, Modifier.fillMaxSize(), contentScale, credentialHost = device.ipAddress)
             else -> CameraMessage(if (s.isArabic) "لا يوجد بث لهذه الكاميرا" else "No stream configured for this camera")
         }
     }

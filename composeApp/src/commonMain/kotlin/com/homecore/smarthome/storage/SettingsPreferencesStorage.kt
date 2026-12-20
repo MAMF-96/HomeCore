@@ -3,40 +3,13 @@ package com.homecore.smarthome.storage
 import com.homecore.smarthome.model.HubConfig
 import com.russhwolf.settings.Settings
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.serialization.json.Json
 
 /**
- * Reactive key/value persistence on top of multiplatform-settings
+ * [PreferencesStorage] on top of multiplatform-settings
  * (SharedPreferences on Android, NSUserDefaults on iOS, java.util.prefs on Desktop).
  */
-interface PreferencesStorage {
-    val isDeveloperModeUnlocked: StateFlow<Boolean>
-    val isMockModeEnabled: StateFlow<Boolean>
-    val mockLatencyMs: StateFlow<Long>
-    val simulateErrors: StateFlow<Boolean>
-    val languageCode: StateFlow<String>
-    val isDarkTheme: StateFlow<Boolean>
-    val hubConfig: StateFlow<HubConfig>
-    val linkedAssistants: StateFlow<Set<String>>
-    val webhookUrl: StateFlow<String>
-
-    fun setDeveloperModeUnlocked(unlocked: Boolean)
-    fun setMockModeEnabled(enabled: Boolean)
-    fun setMockLatencyMs(latencyMs: Long)
-    fun setSimulateErrors(enabled: Boolean)
-    fun setLanguageCode(code: String)
-    fun setDarkTheme(dark: Boolean)
-    fun setHubConfig(config: HubConfig)
-    fun setAssistantLinked(id: String, linked: Boolean)
-    fun setWebhookUrl(url: String)
-
-    /** Raw string storage for larger JSON documents (e.g. the Local Hub's state). */
-    fun readBlob(key: String): String? = null
-    fun writeBlob(key: String, value: String) {}
-}
-
 class SettingsPreferencesStorage(
     private val settings: Settings = Settings(),
 ) : PreferencesStorage {

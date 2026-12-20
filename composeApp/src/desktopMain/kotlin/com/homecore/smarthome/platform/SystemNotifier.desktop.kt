@@ -1,8 +1,5 @@
 package com.homecore.smarthome.platform
 
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.flow
 import java.awt.GraphicsEnvironment
 import java.awt.Color
 import java.awt.SystemTray
@@ -37,10 +34,3 @@ private object DesktopSystemNotifier : SystemNotifier {
 }
 
 actual fun createSystemNotifier(): SystemNotifier = DesktopSystemNotifier
-
-actual fun networkChanges(): Flow<String?> = flow {
-    while (true) {
-        emit(localIpv4())
-        delay(30_000)
-    }
-}
