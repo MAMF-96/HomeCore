@@ -34,6 +34,7 @@ import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
@@ -305,8 +306,14 @@ private suspend fun DefaultWebSocketServerSession.callService(ctx: ServerContext
         return
     }
     val context = Context()
-    ctx.callService(domain, service, data, ServiceTarget.fromData(targetObject), context).fold(
-        onSuccess = { reply(WsMessages.result(id, buildJsonObject { put("context", context.toHaJson()) })) },
+    val wantsResponse = (message["return_response"] as? JsonPrimitive)?.booleanOrNull == true
+    ctx.callServiceWithResponse(domain, service, data, ServiceTarget.fromData(targetObject), context).fold(
+        onSuccess = { response ->
+            reply(WsMessages.result(id, buildJsonObject {
+                put("context", context.toHaJson())
+                if (wantsResponse) put("response", Redaction.element(response ?: JsonObject(emptyMap())))
+            }))
+        },
         onFailure = { e ->
             val code = if (e is ServiceNotFoundException) "not_found" else "service_failed"
             reply(WsMessages.error(id, code, Redaction.string(e.message ?: "Service call failed")))

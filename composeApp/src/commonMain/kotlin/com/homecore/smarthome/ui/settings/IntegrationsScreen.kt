@@ -46,6 +46,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -74,6 +75,11 @@ fun IntegrationKind.color(): Color = when (this) {
     IntegrationKind.CAMERA -> HomeColors.Coral
     IntegrationKind.V720 -> HomeColors.Coral
     IntegrationKind.PV_NOVATEK -> HomeColors.Coral
+    IntegrationKind.HUE -> HomeColors.Amber
+    IntegrationKind.CAST -> HomeColors.Cyan
+    IntegrationKind.SONOS -> HomeColors.Violet
+    IntegrationKind.WEATHER -> HomeColors.Cyan
+    IntegrationKind.CALENDAR -> HomeColors.Mint
 }
 
 private fun IntegrationKind.icon() = when (this) {
@@ -84,6 +90,11 @@ private fun IntegrationKind.icon() = when (this) {
     IntegrationKind.CAMERA -> com.homecore.smarthome.ui.theme.Lucide.Video
     IntegrationKind.V720 -> com.homecore.smarthome.ui.theme.Lucide.Video
     IntegrationKind.PV_NOVATEK -> com.homecore.smarthome.ui.theme.Lucide.Video
+    IntegrationKind.HUE -> com.homecore.smarthome.ui.theme.Lucide.Lightbulb
+    IntegrationKind.CAST -> com.homecore.smarthome.ui.theme.Lucide.Monitor
+    IntegrationKind.SONOS -> com.homecore.smarthome.ui.theme.Lucide.Volume2
+    IntegrationKind.WEATHER -> com.homecore.smarthome.ui.theme.Lucide.Sun
+    IntegrationKind.CALENDAR -> com.homecore.smarthome.ui.theme.Lucide.FileCode2
 }
 
 /** Manage the ecosystems the standalone Local Hub talks to: add, pause, remove — with live health. */
@@ -119,12 +130,14 @@ fun IntegrationsScreen(vm: SmartHomeViewModel, arabic: Boolean, onBack: () -> Un
                     Column(Modifier.weight(1f)) {
                         Text(if (arabic) "ابحث في شبكتي" else "Scan my network", fontWeight = FontWeight.SemiBold)
                         Text(
-                            if (arabic) "يعثر تلقائياً على Shelly وTasmota وESPHome ووسطاء MQTT وكاميرات IP" else "Auto-finds Shelly, Tasmota, ESPHome, MQTT brokers & IP cameras",
+                            if (arabic) "يعثر تلقائياً على Shelly وTasmota وESPHome وMQTT وكاميرات IP وHue وCast وSonos" else "Auto-finds Shelly, Tasmota, ESPHome, MQTT brokers, IP cameras, Hue, Cast & Sonos",
                             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
                 }
             }
+
+            com.homecore.smarthome.ui.discovery.NewNetworkDevicesCard(vm, arabic)
 
             if (list.isEmpty()) {
                 Text(
@@ -162,6 +175,7 @@ fun IntegrationsScreen(vm: SmartHomeViewModel, arabic: Boolean, onBack: () -> Un
         IntegrationDialog(
             initial = editing ?: IntegrationConfig("", dialogKind, if (arabic) dialogKind.labelAr else dialogKind.label, dialogKind.defaultHost),
             arabic = arabic,
+            pairHue = vm::pairHueBridge,
             onSave = { vm.addIntegration(it); adding = null; editing = null },
             onDismiss = { adding = null; editing = null },
         )
@@ -180,6 +194,7 @@ fun AddCameraFlow(vm: SmartHomeViewModel, arabic: Boolean, onDismiss: () -> Unit
         IntegrationDialog(
             initial = IntegrationConfig("", k, if (arabic) k.labelAr else k.label, k.defaultHost),
             arabic = arabic,
+            pairHue = vm::pairHueBridge,
             onSave = { vm.addIntegration(it); onDismiss() },
             onDismiss = onDismiss,
         )
@@ -250,7 +265,10 @@ private fun IntegrationRow(st: IntegrationStatus, arabic: Boolean, vm: SmartHome
 }
 
 @Composable
-internal fun IntegrationDialog(initial: IntegrationConfig, arabic: Boolean, onSave: (IntegrationConfig) -> Unit, onDismiss: () -> Unit) {
+internal fun IntegrationDialog(
+    initial: IntegrationConfig, arabic: Boolean, onSave: (IntegrationConfig) -> Unit, onDismiss: () -> Unit,
+    pairHue: (suspend (host: String, port: Int) -> Result<com.homecore.smarthome.integration.hue.HuePairResult>)? = null,
+) {
     var name by remember { mutableStateOf(initial.name) }
     var host by remember { mutableStateOf(initial.host) }
     var port by remember { mutableStateOf(initial.port.toString()) }
@@ -262,6 +280,8 @@ internal fun IntegrationDialog(initial: IntegrationConfig, arabic: Boolean, onSa
     var streamPath by remember { mutableStateOf(initial.streamPath) }
     var snapPath by remember { mutableStateOf(initial.snapshotPath) }
     var v720Id by remember { mutableStateOf(initial.v720DeviceId) }
+    var options by remember { mutableStateOf(initial.options) }
+    fun setOpt(key: String, value: String) { options = if (value.isBlank()) options - key else options + (key to value) }
     val k = initial.kind
     Dialog(onDismissRequest = onDismiss) {
         GlassPanel(Modifier.widthIn(max = 480.dp).fillMaxWidth(), strong = true, opaque = true, contentPadding = 20.dp) {
@@ -282,22 +302,35 @@ internal fun IntegrationDialog(initial: IntegrationConfig, arabic: Boolean, onSa
                             else "Connect this device's Wi-Fi to the camera hotspot (name usually starts with Nax_ or the camera ID, e.g. Nax_22000C013F96), then add. Default address 192.168.169.1, port 6123. Experimental: video, listen, IR, flip, reboot."
                         IntegrationKind.PV_NOVATEK -> if (arabic) "اربط شبكة Wi-Fi لهذا الجهاز بشبكة الكاميرا (كلمة المرور الافتراضية 88888888)، ثم أضِفها. العنوان الافتراضي 192.168.1.254 والمنفذ 80، بلا اسم مستخدم أو كلمة مرور. يدعم البث المباشر والتسجيل والتصوير على بطاقة الكاميرا وتصفح البطاقة وتنزيل الملفات. يكتشف تلقائياً طرازات Novatek (33 طرازاً، منها PV-CC10W) وطرازات HiSilicon (PV-WT20W وPW-350 على 192.168.0.1). طرازات iCatch (مثل PV-1000AHD وPV-DY40UW وUHD-300W) والطرازات القديمة على 192.168.100.x تستخدم مكتبات مغلقة وغير مدعومة."
                             else "Join this device's Wi-Fi to the camera's network (password 88888888 by default), then add. Default address 192.168.1.254, port 80, no username or password. Live view, record & photo onto the camera's SD card, SD browser and downloads. Detects Novatek models (33, incl. PV-CC10W) and HiSilicon models (PV-WT20W, PW-350 on 192.168.0.1) automatically. iCatch models (PV-1000AHD, PV-DY40UW, UHD-300W…) and the older 192.168.100.x P2P models use closed native SDKs and aren't supported."
+                        IntegrationKind.HUE -> if (arabic) "اضغط زر الربط على جسر Hue ثم اضغط «إقران» (الشهادة تُثبَّت عند أول اتصال)." else "Press the link button on the Hue bridge, then tap Pair. The bridge's certificate is pinned on first use."
+                        IntegrationKind.CAST -> if (arabic) "أدخل عنوان IP لجهاز Chromecast أو مكبر Nest أو تلفاز Android." else "Enter the IP of a Chromecast, Google / Nest speaker or Android TV."
+                        IntegrationKind.SONOS -> if (arabic) "أدخل عنوان IP لمكبر Sonos (المنفذ 1400)." else "Enter the Sonos speaker's IP (port 1400)."
+                        IntegrationKind.WEATHER -> if (arabic) "طقس Open-Meteo بدون مفتاح. اترك الإحداثيات فارغة لاستخدام موقع المنزل." else "Open-Meteo weather, no API key. Leave the coordinates empty to use the home location."
+                        IntegrationKind.CALENDAR -> if (arabic) "خادم CalDAV أو رابط iCal للقراءة فقط." else "A CalDAV server or a read-only iCal (.ics) URL."
                     },
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 OutlinedTextField(name, { name = it }, label = { Text(if (arabic) "الاسم" else "Name") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (k != IntegrationKind.CALENDAR) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(host, { host = it.trim() }, label = { Text(if (arabic) "العنوان" else "IP / host") }, singleLine = true,
                         placeholder = { Text("192.168.1.50") }, modifier = Modifier.weight(2f))
                     OutlinedTextField(port, { port = it.filter(Char::isDigit) }, label = { Text(if (arabic) "المنفذ" else "Port") }, singleLine = true,
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.weight(1f))
                 }
-                if (k != IntegrationKind.V720 && k != IntegrationKind.PV_NOVATEK) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                val hasCredentials = k != IntegrationKind.V720 && k != IntegrationKind.PV_NOVATEK && k != IntegrationKind.HUE &&
+                    k != IntegrationKind.CAST && k != IntegrationKind.SONOS && k != IntegrationKind.WEATHER
+                if (hasCredentials) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(user, { user = it }, label = { Text(if (arabic) "المستخدم (اختياري)" else "Username (optional)") }, singleLine = true, modifier = Modifier.weight(1f))
                     OutlinedTextField(pass, { pass = it }, label = { Text(if (arabic) "كلمة المرور" else "Password") }, singleLine = true,
                         visualTransformation = PasswordVisualTransformation(), modifier = Modifier.weight(1f))
                 }
                 if (k == IntegrationKind.V720) V720Fields(arabic, v720Id) { v720Id = it }
+                if (k == IntegrationKind.HUE && pairHue != null) HueFields(arabic, host, port.toIntOrNull() ?: 443, paired = pass.isNotBlank(), pairHue) { key, fp, bridgeId ->
+                    pass = key
+                    options = options + listOfNotNull(fp?.let { "fingerprint" to it }, "bridge_id" to bridgeId)
+                }
+                if (k == IntegrationKind.WEATHER) WeatherFields(arabic, options, ::setOpt)
+                if (k == IntegrationKind.CALENDAR) CalendarFields(arabic, options, ::setOpt, user, { user = it }, pass, { pass = it })
                 if (k == IntegrationKind.CAMERA) CameraFields(arabic, camProto, { camProto = it }, streamPath, { streamPath = it }, snapPath, { snapPath = it })
                 if (k == IntegrationKind.MQTT) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(dp, { dp = it.trim() }, label = { Text("Discovery prefix") }, singleLine = true, modifier = Modifier.weight(1f))
@@ -305,12 +338,12 @@ internal fun IntegrationDialog(initial: IntegrationConfig, arabic: Boolean, onSa
                 }
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                     TextButton(onClick = onDismiss) { Text(if (arabic) "إلغاء" else "Cancel") }
-                    Button(enabled = host.isNotBlank(), onClick = {
+                    Button(enabled = (host.isNotBlank() || k == IntegrationKind.CALENDAR) && !(k == IntegrationKind.HUE && pass.isBlank()) && !(k == IntegrationKind.CALENDAR && options["url"].isNullOrBlank()), onClick = {
                         onSave(initial.copy(
-                            name = name.ifBlank { k.label }, host = host, port = port.toIntOrNull() ?: k.defaultPort,
+                            name = name.ifBlank { k.label }, host = if (k == IntegrationKind.CALENDAR) options["url"].orEmpty().substringAfter("://").substringBefore("/").substringBefore("@").substringAfterLast("@") else host, port = port.toIntOrNull() ?: k.defaultPort,
                             username = user, password = pass, discoveryPrefix = dp.ifBlank { "homeassistant" }, zigbee2mqttPrefix = z2m.ifBlank { "zigbee2mqtt" },
                             cameraProtocol = camProto, streamPath = streamPath.trim(), snapshotPath = snapPath.trim(),
-                            v720DeviceId = normalizeV720DeviceId(v720Id),
+                            v720DeviceId = normalizeV720DeviceId(v720Id), options = options,
                         ))
                     }) { Text(if (arabic) "حفظ والاتصال" else "Save & connect") }
                 }
@@ -378,5 +411,73 @@ private fun V720Fields(arabic: Boolean, deviceId: String, onDeviceId: (String) -
         if (arabic) "التحدث عبر الكاميرا غير مدعوم بعد. الاستماع يعمل على أندرويد وسطح المكتب."
         else "Talk-back isn't supported yet. Listening works on Android and desktop.",
         style = MaterialTheme.typography.bodySmall, color = HomeColors.Amber,
+    )
+}
+
+@Composable
+private fun HueFields(
+    arabic: Boolean, host: String, port: Int, paired: Boolean,
+    pairHue: suspend (String, Int) -> Result<com.homecore.smarthome.integration.hue.HuePairResult>,
+    onPaired: (appKey: String, fingerprint: String?, bridgeId: String) -> Unit,
+) {
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
+    var busy by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+    var done by remember { mutableStateOf(paired) }
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        Button(enabled = !busy && host.isNotBlank(), onClick = {
+            busy = true; error = null
+            scope.launch {
+                pairHue(host, port)
+                    .onSuccess { onPaired(it.appKey, it.fingerprint, it.bridgeId); done = true }
+                    .onFailure { error = it.message }
+                busy = false
+            }
+        }) { Text(if (busy) (if (arabic) "اضغط زر الجسر…" else "Press the bridge button…") else if (done) (if (arabic) "إعادة الإقران" else "Pair again") else (if (arabic) "إقران" else "Pair")) }
+        if (done) Text(if (arabic) "تم الإقران ✓" else "Paired ✓", color = HomeColors.Mint, style = MaterialTheme.typography.bodySmall)
+    }
+    error?.let { Text(it, color = HomeColors.Coral, style = MaterialTheme.typography.bodySmall) }
+}
+
+@Composable
+private fun WeatherFields(arabic: Boolean, options: Map<String, String>, set: (String, String) -> Unit) {
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        OutlinedTextField(options["latitude"].orEmpty(), { set("latitude", it.trim()) }, label = { Text(if (arabic) "خط العرض" else "Latitude") }, singleLine = true,
+            placeholder = { Text(if (arabic) "موقع المنزل" else "home") }, modifier = Modifier.weight(1f))
+        OutlinedTextField(options["longitude"].orEmpty(), { set("longitude", it.trim()) }, label = { Text(if (arabic) "خط الطول" else "Longitude") }, singleLine = true,
+            placeholder = { Text(if (arabic) "موقع المنزل" else "home") }, modifier = Modifier.weight(1f))
+    }
+    val imperial = options["units"].equals("imperial", true)
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text(if (arabic) "وحدات إمبراطورية (°F, mph)" else "Imperial units (°F, mph)", Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+        Switch(checked = imperial, onCheckedChange = { set("units", if (it) "imperial" else "") })
+    }
+}
+
+@Composable
+private fun CalendarFields(
+    arabic: Boolean, options: Map<String, String>, set: (String, String) -> Unit,
+    user: String, onUser: (String) -> Unit, pass: String, onPass: (String) -> Unit,
+) {
+    val mode = options["mode"] ?: "ical"
+    com.homecore.smarthome.ui.components.SegmentedTabs(
+        items = listOf("ical", "caldav"), selected = mode, onSelect = { set("mode", it) },
+        label = { if (it == "ical") "iCal URL" else "CalDAV" },
+    )
+    OutlinedTextField(
+        options["url"].orEmpty(), { set("url", it.trim()) }, singleLine = true, modifier = Modifier.fillMaxWidth(),
+        label = { Text(if (mode == "caldav") (if (arabic) "عنوان CalDAV" else "CalDAV URL") else (if (arabic) "رابط iCal" else "iCal (.ics) URL")) },
+        placeholder = { Text(if (mode == "caldav") "https://dav.example.com/calendars/me/" else "https://example.com/calendar.ics") },
+        visualTransformation = if (mode == "ical") PasswordVisualTransformation() else androidx.compose.ui.text.input.VisualTransformation.None,
+        supportingText = if (mode == "ical") ({ Text(if (arabic) "الرابط قد يحتوي سراً؛ يُخفى ولا يُسجَّل." else "Feed URLs often contain a secret; it is hidden and never logged.") }) else null,
+    )
+    if (mode == "caldav") Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        OutlinedTextField(user, onUser, label = { Text(if (arabic) "المستخدم" else "Username") }, singleLine = true, modifier = Modifier.weight(1f))
+        OutlinedTextField(pass, onPass, label = { Text(if (arabic) "كلمة المرور" else "Password") }, singleLine = true,
+            visualTransformation = PasswordVisualTransformation(), modifier = Modifier.weight(1f))
+    }
+    if (mode == "caldav") OutlinedTextField(
+        options["calendar"].orEmpty(), { set("calendar", it) }, singleLine = true, modifier = Modifier.fillMaxWidth(),
+        label = { Text(if (arabic) "اسم التقويم (اختياري)" else "Calendar name (optional)") },
     )
 }

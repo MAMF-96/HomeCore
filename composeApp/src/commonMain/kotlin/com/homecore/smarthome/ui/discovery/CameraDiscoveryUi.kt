@@ -43,11 +43,11 @@ import kotlinx.datetime.toLocalDateTime
 fun CameraDiscoveryEffects(container: AppContainer) {
     if (!platformSupportsLocalHub) return
     val lifecycle = LocalLifecycleOwner.current.lifecycle
-    LaunchedEffect(container) { container.cameraScanner.start() }
+    LaunchedEffect(container) { container.cameraScanner.start(); container.networkDeviceScanner.start() }
     DisposableEffect(lifecycle) {
-        val observer = LifecycleEventObserver { _, _ -> container.cameraScanner.setForeground(lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) }
+        val observer = LifecycleEventObserver { _, _ -> lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED).let { fg -> container.cameraScanner.setForeground(fg); container.networkDeviceScanner.setForeground(fg) } }
         lifecycle.addObserver(observer)
-        onDispose { lifecycle.removeObserver(observer); container.cameraScanner.setForeground(false) }
+        onDispose { lifecycle.removeObserver(observer); container.cameraScanner.setForeground(false); container.networkDeviceScanner.setForeground(false) }
     }
     val settings by container.cameraDiscoveryStore.settings.collectAsState()
     LaunchedEffect(settings.autoScan, settings.notifications) {
@@ -92,4 +92,39 @@ private fun FoundCameraRow(cam: FoundCamera, busy: Boolean, anyBusy: Boolean, ar
 fun formatClock(epochMillis: Long): String {
     val t = Instant.fromEpochMilliseconds(epochMillis).toLocalDateTime(TimeZone.currentSystemDefault())
     return "${t.hour.toString().padStart(2, '0')}:${t.minute.toString().padStart(2, '0')}"
+}
+
+/** "New devices found" (Hue bridge, Cast, Sonos) for Home and the integrations screen. Draws nothing when there is nothing new. */
+@Composable
+fun NewNetworkDevicesCard(vm: SmartHomeViewModel, arabic: Boolean) {
+    val found by vm.foundNetworkDevices.collectAsState()
+    val adding by vm.addingNetworkDevice.collectAsState()
+    if (found.isEmpty()) return
+    GlassPanel(Modifier.fillMaxWidth(), contentPadding = 20.dp) {
+        Column {
+            Text(
+                (if (arabic) "تم العثور على أجهزة جديدة" else "New devices found on network") + " (${found.size})",
+                style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(bottom = 8.dp),
+            )
+            found.forEachIndexed { i, d ->
+                if (i > 0) com.homecore.smarthome.ui.components.HairlineDivider()
+                Row(Modifier.fillMaxWidth().padding(vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text(d.label, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(d.detail, fontFamily = com.homecore.smarthome.ui.theme.mono, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                    com.homecore.smarthome.ui.components.PillButton(if (arabic) "تجاهل" else "Dismiss", onClick = { vm.dismissFoundNetworkDevice(d.id) }, enabled = adding == null, style = com.homecore.smarthome.ui.components.PillStyle.Ghost)
+                    Spacer(Modifier.width(8.dp))
+                    com.homecore.smarthome.ui.components.PillButton(
+                        if (adding == d.id) "…" else if (arabic) "إضافة" else if (d.kind == com.homecore.smarthome.model.IntegrationKind.HUE) "Pair" else "Add",
+                        onClick = { vm.addFoundNetworkDevice(d) }, enabled = adding == null, icon = com.homecore.smarthome.ui.theme.Lucide.Check,
+                    )
+                }
+            }
+            if (found.any { it.kind == com.homecore.smarthome.model.IntegrationKind.HUE }) Text(
+                if (arabic) "لإقران Hue اضغط زر الربط على الجسر ثم اضغط إقران." else "To pair a Hue bridge, press its link button first, then tap Pair.",
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+    }
 }

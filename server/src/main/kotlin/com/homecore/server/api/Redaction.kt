@@ -28,12 +28,15 @@ object Redaction {
     private val URL_USERINFO = Regex("""([A-Za-z][A-Za-z0-9+.\-]*://)[^\s]*@""")
 
     private val QUERY_SECRET = Regex(
-        """(?i)([?&;](?:pwd|pass|passwd|password|psw|token|access_token|key|apikey|api_key|auth|sig|signature|user|usr|username|loginuse|loginpas)=)[^&#\s]*""",
+        """(?i)([?&;](?:pwd|pass|passwd|password|psw|token|access_token|id_token|refresh_token|key|apikey|api_key|auth|authsig|sig|signature|secret|x-amz-signature|x-amz-credential|x-amz-security-token|x-goog-signature|x-goog-credential|user|usr|username|loginuse|loginpas)=)[^&#\s]*""",
     )
+
+    /** Google private iCal feeds keep their secret in the path (`/private-<token>/basic.ics`). */
+    private val PRIVATE_PATH = Regex("""(?i)/private-[^/\s?#]+""")
 
     fun string(value: String): String {
         val noUserinfo = URL_USERINFO.replace(value) { it.groupValues[1] }
-        return QUERY_SECRET.replace(noUserinfo) { it.groupValues[1] + REDACTED }
+        return PRIVATE_PATH.replace(QUERY_SECRET.replace(noUserinfo) { it.groupValues[1] + REDACTED }, "/private-$REDACTED")
     }
 
     fun isSecretKey(key: String): Boolean {

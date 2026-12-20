@@ -27,6 +27,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.test.assertContentEquals
 import kotlinx.coroutines.async
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.coroutineScope
 import kotlin.test.assertNotNull
 import com.homecore.smarthome.model.CameraStreamKind
@@ -634,6 +635,92 @@ class LocalHubLiveTest {
                 hub.disconnect()
             } finally {
                 noticeJob.cancel()
+                scope.cancel()
+                runCatching { prefs.removeNode(); prefs.flush() }
+            }
+        }
+    }
+}
+
+
+/** Native integrations (Hue, Sonos, Open-Meteo, iCal) against the simulator, over plain HTTP (`options.scheme=http`). */
+class NativeIntegrationsLiveTest {
+    private fun get(url: String): String = java.net.URL(url).openStream().use { it.readBytes().decodeToString() }
+
+    @Test
+    fun hueSonosWeatherCalendar() {
+        if (System.getenv("LOCAL_HUB_LIVE") != "1") return
+        runBlocking {
+            val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+            val http = HttpClient(CIO) { expectSuccess = false; install(HttpTimeout) { requestTimeoutMillis = 6_000 } }
+            val prefs = java.util.prefs.Preferences.userRoot().node("homecore-livetest-native-${System.nanoTime()}")
+            val notes = java.util.concurrent.CopyOnWriteArrayList<String>()
+            try {
+                get("http://127.0.0.1:8087/sim/reset"); get("http://127.0.0.1:8088/sim/reset")
+                val hub = LocalHubRepository(scope, DebugLogger(), SettingsPreferencesStorage(PreferencesSettings(prefs)), http, useEntityLayer = true) { notes += it }
+                hub.connect()
+                val rt = hub.entityRuntime!!
+                suspend fun until(label: String, ms: Long = 15_000, pred: () -> Boolean) {
+                    val ok = withTimeoutOrNull(ms) { while (!pred()) kotlinx.coroutines.delay(100); true } ?: false
+                    if (!ok) { println("✗ $label"); rt.states.states.value.keys.sorted().forEach { println("   have $it=${rt.states[it]?.state}") }; hub.integrations.value.forEach { println("   int ${it.config.kind} ${it.health}") }; error("timeout: $label") }
+                    println("✓ $label")
+                }
+
+                // ---------------- Hue: link-button pairing, then entities, services, SSE push
+                val pairing = scope.async { runCatching { hub.pairHue("127.0.0.1", 8087, scheme = "http", timeoutMs = 10_000, pollMs = 200) } }
+                kotlinx.coroutines.delay(700)
+                assertTrue(pairing.isActive, "pairing waits for the link button")
+                get("http://127.0.0.1:8087/sim/press-link")
+                val paired = pairing.await().getOrThrow()
+                assertEquals("simhuekey0123456789", paired.appKey); assertEquals("001788FFFE5111AB", paired.bridgeId)
+                println("✓ Hue link-button pairing (app key received, never logged)")
+                hub.addIntegration(IntegrationConfig("", IntegrationKind.HUE, "Hue", "127.0.0.1", port = 8087, password = paired.appKey, options = mapOf("scheme" to "http", "allow_insecure_test" to "true")))
+                until("Hue light + sensors on the entity layer") { rt.states.entityIds("light").any { rt.states[it]?.state == "off" } && rt.states.entityIds("sensor").any { rt.states[it]?.state == "20.5" } }
+                val light = rt.states.entityIds("light").single()
+                rt.services.call("light", "turn_on", buildJsonObject { put("brightness_pct", 80); put("color_temp_kelvin", 2700) }, com.homecore.smarthome.entity.ServiceTarget.entities(light)).getOrThrow()
+                until("light.turn_on reached the bridge and came back over SSE") { rt.states[light]?.state == "on" && get("http://127.0.0.1:8087/sim/state").contains("\"brightness\": 80") }
+                val body = get("http://127.0.0.1:8087/sim/state")
+                assertTrue("\"mirek\": 370" in body, body)
+                // Legacy path: the same light is a SmartDevice and takes a DeviceCommand.
+                val legacy = withTimeout(10_000) { hub.devices.first { l -> l.any { it.name == "Sim Lamp" } } }.first { it.name == "Sim Lamp" }
+                hub.sendCommand(DeviceCommand(legacy.id, isOn = false)).getOrThrow()
+                until("legacy SmartDevice power-off → bridge → SSE") { rt.states[light]?.state == "off" }
+                val events = java.util.concurrent.CopyOnWriteArrayList<String>()
+                val sub = scope.launch { rt.bus.subscribe("hue_event").collect { events += it.data["type"]?.jsonPrimitive?.content.orEmpty() } }
+                kotlinx.coroutines.delay(300)
+                get("http://127.0.0.1:8087/sim/button?event=long_press")
+                until("Hue button press fired hue_event") { "long_press" in events }
+                get("http://127.0.0.1:8087/sim/motion?on=1")
+                until("Hue motion sensor pushed") { rt.states.entityIds("binary_sensor").any { rt.states[it]?.state == "on" } }
+                sub.cancel()
+                assertTrue(hub.integrations.value.none { it.config.password.isNotEmpty() && notes.any { n -> it.config.password in n } }, "app key must not appear in notifications")
+
+                // ---------------- Sonos
+                hub.addIntegration(IntegrationConfig("", IntegrationKind.SONOS, "Sim Sonos", "127.0.0.1", port = 8088))
+                until("Sonos media_player") { rt.states.entityIds("media_player").any { rt.states[it]?.attributes?.get("volume_level")?.jsonPrimitive?.content == "0.2" } }
+                val mp = rt.states.entityIds("media_player").single()
+                rt.services.call("media_player", "volume_set", buildJsonObject { put("volume_level", 0.4) }, com.homecore.smarthome.entity.ServiceTarget.entities(mp)).getOrThrow()
+                rt.services.call("media_player", "play_media", buildJsonObject { put("media_content_id", "http://127.0.0.1/a.mp3"); put("media_content_type", "music") }, com.homecore.smarthome.entity.ServiceTarget.entities(mp)).getOrThrow()
+                until("Sonos SOAP: SetVolume, SetAVTransportURI, Play → state playing") { rt.states[mp]?.state == "playing" && get("http://127.0.0.1:8088/sim/state").let { "\"volume\": 40" in it && "a.mp3" in it } }
+                rt.services.call("media_player", "media_pause", JsonObject(emptyMap()), com.homecore.smarthome.entity.ServiceTarget.entities(mp)).getOrThrow()
+                until("Sonos pause") { rt.states[mp]?.state == "paused" }
+
+                // ---------------- Weather + calendar
+                hub.addIntegration(IntegrationConfig("", IntegrationKind.WEATHER, "Sim Weather", "127.0.0.1", port = 8089, options = mapOf("scheme" to "http", "latitude" to "52.1", "longitude" to "4.3")))
+                until("weather entity + sensors") { rt.states.entityIds("weather").any { rt.states[it]?.state == "partlycloudy" } && rt.states.entityIds("sensor").any { rt.states[it]?.state == "18.5" } }
+                val wx = rt.states.entityIds("weather").single()
+                val fc = rt.services.callWithResponse("weather", "get_forecasts", buildJsonObject { put("type", "daily") }, com.homecore.smarthome.entity.ServiceTarget.entities(wx)).getOrThrow()!!
+                assertEquals(3, fc[wx]!!.jsonObject["forecast"]!!.jsonArray.size)
+                println("✓ weather.get_forecasts daily = 3 days")
+                hub.addIntegration(IntegrationConfig("", IntegrationKind.CALENDAR, "Sim Calendar", "127.0.0.1", options = mapOf("url" to "http://127.0.0.1:8089/feed.ics", "mode" to "ical")))
+                until("calendar entity on (event running now)") { rt.states.entityIds("calendar").any { rt.states[it]?.state == "on" && rt.states[it]?.attributes?.get("message")?.jsonPrimitive?.content == "Sim Meeting" } }
+                val cal = rt.states.entityIds("calendar").single()
+                val ev = rt.services.callWithResponse("calendar", "get_events", buildJsonObject { put("duration", buildJsonObject { put("days", 2) }) }, com.homecore.smarthome.entity.ServiceTarget.entities(cal)).getOrThrow()!!
+                val names = ev[cal]!!.jsonObject["events"]!!.jsonArray.map { it.jsonObject["summary"]!!.jsonPrimitive.content }
+                assertTrue("Sim Dinner" in names && "Sim Meeting" in names && "Sim Standup" in names, names.toString())
+                println("✓ calendar.get_events $names")
+                assertTrue(hub.integrations.value.all { it.health is IntegrationHealth.Online }, hub.integrations.value.map { "${it.config.kind} ${it.health}" }.toString())
+            } finally {
                 scope.cancel()
                 runCatching { prefs.removeNode(); prefs.flush() }
             }

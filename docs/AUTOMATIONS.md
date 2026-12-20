@@ -38,7 +38,7 @@ actions:
 `sun` (`sunrise`/`sunset` with `offset`, computed locally with NOAA formulas from the home location), `event`
 (`event_type`, `event_data` subset match), `homeassistant` (`start`/`shutdown`; fired as `homecore_started` /
 `homecore_stop`), `template` (re-rendered when a referenced entity changes, every minute when it uses `now()`, `for`),
-`webhook` (`webhook_id`, `allowed_methods`, `local_only`; server only) and `device` (treated as `state` on its
+`calendar` (`entity_id`, `event: start|end`, `offset`; fires once per event, `trigger.calendar_event` has `summary`, `start`, `end`, `location`, `description`; works with any entity that answers `calendar.get_events`), `webhook` (`webhook_id`, `allowed_methods`, `local_only`; server only) and `device` (treated as `state` on its
 `entity_id`). Each trigger may have `id`, `variables` and `enabled: false`. The `trigger` variable carries HA's fields
 (`platform`, `entity_id`, `from_state`, `to_state`, `for`, `event`, `json`, `query`, `idx`, `id`, …).
 
@@ -46,7 +46,7 @@ actions:
 (`after`/`before` with offsets), `template` (also the plain-string shorthand), `and`/`or`/`not`, `trigger` (`id`),
 `device` (as `state`).
 
-**Actions:** service call (`action`, `target`, `data`; `response_variable` is parsed but no service returns data yet), `delay`, `wait_template` and
+**Actions:** service call (`action`, `target`, `data`; `response_variable` stores the service response, e.g. `weather.get_forecasts` or `calendar.get_events`), `delay`, `wait_template` and
 `wait_for_trigger` (`timeout`, `continue_on_timeout`; result in `wait`), `choose` (+ `default`), `if`/`then`/`else`,
 `repeat` (`count`, `while`, `until`, `for_each`; at most 10 000 iterations), `parallel`, `sequence`, `variables`
 (HA 2025.4 scoping: an inner `variables` updates an outer variable of the same name, new names stay local), `stop`
@@ -161,6 +161,6 @@ See `docs/SERVER.md` → *Automations*.
 
 ## Not implemented yet
 
-`mqtt`, `zone`, `tag`, `calendar`, `conversation` and real device triggers; `response_variable` / service responses;
+`mqtt`, `zone`, `tag`, `conversation` and real device triggers;
 `group` and `template` YAML integrations other than the helper; blueprint import by URL and input forms; YAML anchors;
 `homecore.yaml` packages; the trace viewer and visual editor (Phase 3); AI assist.

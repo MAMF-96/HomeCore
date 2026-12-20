@@ -9,9 +9,11 @@ import com.homecore.server.recorder.HistoryLimits
 import com.homecore.server.recorder.HistoryTooLargeException
 import com.homecore.smarthome.entity.StateMachine
 import com.homecore.smarthome.model.IntegrationConfig
+import com.homecore.smarthome.model.SECRET_OPTION_KEYS
 import com.homecore.smarthome.model.IntegrationHealth
 import io.ktor.server.websocket.DefaultWebSocketServerSession
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.datetime.Clock
 import kotlinx.serialization.SerializationException
@@ -33,6 +35,8 @@ val ADMIN_COMMANDS = setOf(
     "homecore/integrations/list",
     "homecore/integrations/upsert",
     "homecore/integrations/remove",
+    "homecore/integrations/hue_pair",
+    "homecore/integrations/discover",
     "homecore/users/list",
     "homecore/users/create",
 )
@@ -160,38 +164,49 @@ internal suspend fun DefaultWebSocketServerSession.handleExtendedCommand(
                 reply(WsMessages.error(id, "invalid_format", "config must be an object"))
                 return true
             }
-            // A value that is the redaction marker is what `list` returned, not a new value: it keeps the stored one.
-            val redactedKeys = raw.filterValues { it.isRedactionMarker() }.keys
-            val sent = JsonObject(raw.filterKeys { it !in redactedKeys })
-            val integrationId = sent.string("id").orEmpty()
-            val existing = if (integrationId.isNotBlank()) hub.integrationConfigs().firstOrNull { it.id == integrationId } else null
-            val stored = existing?.let { integrationJson.encodeToJsonElement(IntegrationConfig.serializer(), it).jsonObject }
-            val kept = if (stored == null) emptyMap() else redactedKeys.filter { it != "id" }.mapNotNull { key -> stored[key]?.let { key to it } }.toMap()
-            val config = try {
-                integrationJson.decodeFromJsonElement(IntegrationConfig.serializer(), JsonObject(sent + kept + ("id" to JsonPrimitive(integrationId))))
-            } catch (e: SerializationException) {
-                reply(WsMessages.error(id, "invalid_format", "Invalid integration config"))
-                return true
-            } catch (e: IllegalArgumentException) {
-                reply(WsMessages.error(id, "invalid_format", "Invalid integration config"))
-                return true
-            }
-            if (config.host.isBlank() || config.name.isBlank() || config.host.length > 255 || config.name.length > 100) {
-                reply(WsMessages.error(id, "invalid_format", "name and host are required"))
-                return true
-            }
-            // The stored password stays for an update to the same address. Moving the integration (host, port or kind)
-            // needs the password again: a stored secret must not follow the integration to another device.
-            val toSave = when {
-                existing == null -> config
-                "password" in sent -> config
-                (config.host != existing.host || config.port != existing.port || config.kind != existing.kind) && existing.password.isNotEmpty() -> {
-                    reply(WsMessages.error(id, "invalid_format", "The password is required when the host, port or kind changes"))
+            val toSave = when (val outcome = mergeIntegrationUpsert(raw, hub.integrationConfigs().firstOrNull { it.id == raw.string("id").orEmpty() && it.id.isNotBlank() })) {
+                is UpsertOutcome.Ok -> outcome.config
+                is UpsertOutcome.Rejected -> {
+                    reply(WsMessages.error(id, "invalid_format", outcome.message))
                     return true
                 }
-                else -> config.copy(password = existing.password)
             }
             reply(WsMessages.result(id, redactedConfig(hub.addIntegration(toSave))))
+        }
+        "homecore/integrations/hue_pair" -> {
+            val hub = ctx.hub ?: return notSupported(id)
+            val host = message.string("host")?.trim().orEmpty()
+            val port = (message["port"] as? JsonPrimitive)?.intOrNull ?: 443
+            if (host.isBlank() || host.length > 255 || port !in 1..65535) {
+                reply(WsMessages.error(id, "invalid_format", "host (and optional port) are required"))
+                return true
+            }
+            // Waits for the link button (up to 30 s): answered from its own coroutine so the socket stays usable.
+            val timeout = ((message["timeout_ms"] as? JsonPrimitive)?.intOrNull ?: 30_000).coerceIn(1_000, 60_000).toLong()
+            launch {
+                try {
+                    val r = hub.pairHue(host, port, timeoutMs = timeout)
+                    reply(WsMessages.result(id, buildJsonObject {
+                        put("app_key", r.appKey); put("fingerprint", r.fingerprint); put("bridge_id", r.bridgeId); put("name", r.name)
+                    }))
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    reply(WsMessages.error(id, "pairing_failed", Redaction.string(e.message ?: "Hue pairing failed").take(200)))
+                }
+            }
+        }
+        "homecore/integrations/discover" -> {
+            val hub = ctx.hub ?: return notSupported(id)
+            launch {
+                val found = kotlinx.coroutines.withTimeoutOrNull(20_000) { hub.discoverNetworkDevices(cloudFallback = true) }.orEmpty()
+                reply(WsMessages.result(id, JsonArray(found.map { d ->
+                    buildJsonObject {
+                        put("id", d.id); put("kind", d.kind.name); put("host", d.host); put("port", d.port)
+                        put("label", d.label); put("detail", d.detail); put("unique_id", d.uniqueId); put("model", d.model)
+                    }
+                })))
+            }
         }
         "homecore/integrations/remove" -> {
             val hub = ctx.hub ?: return notSupported(id)
@@ -252,7 +267,8 @@ private suspend fun DefaultWebSocketServerSession.notSupported(id: Long): Boolea
 fun redactedConfig(config: IntegrationConfig): JsonObject {
     val encoded = integrationJson.encodeToJsonElement(IntegrationConfig.serializer(), config).jsonObject
     val redacted = Redaction.element(encoded) as JsonObject
-    return JsonObject(redacted + ("has_password" to JsonPrimitive(config.password.isNotEmpty())))
+    val options = JsonObject(config.options.mapValues { (k, v) -> JsonPrimitive(if (k in SECRET_OPTION_KEYS && v.isNotEmpty()) Redaction.REDACTED else v) })
+    return JsonObject(redacted + ("options" to options) + ("has_password" to JsonPrimitive(config.password.isNotEmpty())))
 }
 
 /**

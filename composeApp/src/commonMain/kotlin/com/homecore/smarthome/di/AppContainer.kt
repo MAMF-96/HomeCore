@@ -60,6 +60,25 @@ class AppContainer(
     /** Finds cameras on the current Wi-Fi (Local Hub only; never runs in the browser) and offers them on Home. */
     val cameraDiscoveryStore = com.homecore.smarthome.discovery.CameraDiscoveryStore(preferences)
     val systemNotifier = com.homecore.smarthome.platform.createSystemNotifier()
+    private val integrationConfigs = localHubRepository.integrations
+        .map { list -> list.map { it.config } }
+        .stateIn(appScope, SharingStarted.Eagerly, emptyList())
+    private val localHubActive = combine(preferences.hubConfig, preferences.isMockModeEnabled) { hub, mock ->
+        com.homecore.smarthome.integration.net.platformSupportsLocalHub && hub.backend == BackendType.LOCAL_HUB && !mock
+    }
+
+    /** Finds Hue bridges, Cast devices and Sonos speakers (mDNS / SSDP) and offers them next to the integrations. */
+    val networkDeviceScanner = com.homecore.smarthome.discovery.NetworkDeviceScanner(
+        scope = appScope,
+        store = cameraDiscoveryStore,
+        integrations = integrationConfigs,
+        detector = com.homecore.smarthome.discovery.LanNetworkDeviceDetector(
+            com.homecore.smarthome.integration.net.KtorNetHttp(lanHttpClient),
+        ),
+        notifier = systemNotifier,
+        active = localHubActive,
+        arabic = { preferences.languageCode.value == "ar" },
+    )
     val cameraScanner = com.homecore.smarthome.discovery.CameraAutoScanner(
         scope = appScope,
         store = cameraDiscoveryStore,

@@ -35,7 +35,7 @@ object EntityToSmartDevice {
     }
 
     fun projectDevice(device: DeviceEntry, entities: List<Pair<EntityEntry, EntityState>>): SmartDevice? {
-        if (entities.isEmpty()) return null
+        if (entities.isEmpty() || device.legacyType == LegacyKeys.NO_LEGACY) return null
         fun role(key: String) = entities.firstOrNull { it.first.translationKey == key }?.second
         val main = role(LegacyKeys.MAIN)
         val type = device.legacyType?.let { t -> DeviceType.entries.firstOrNull { it.name == t } }

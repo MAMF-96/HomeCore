@@ -14,6 +14,16 @@ enum class IntegrationKind(val label: String, val labelAr: String, val defaultPo
     V720("V720 camera (AP)", "كاميرا V720 (نقطة اتصال)", 6123, "A9 / Naxclow mini cameras over their own Wi-Fi hotspot (experimental)", "192.168.169.1"),
     /** LawMate PV-series cameras (PV-CC10W coffee cup…) on their own Wi-Fi: Novatek HTTP/XML API on 192.168.1.254, RTSP live view. */
     PV_NOVATEK("PV camera (LawMate)", "كاميرا PV (لوميت)", 80, "LawMate PV cameras (PV Cam Viewer, e.g. PV-CC10W coffee cup) over their own Wi-Fi", "192.168.1.254"),
+    /** Philips Hue bridge (CLIP v2 over HTTPS, link-button pairing, SSE push). The app key is kept in [IntegrationConfig.password]. */
+    HUE("Philips Hue", "فيليبس هيو", 443, "Hue bridge: lights, rooms, scenes, motion / temperature / light sensors, buttons"),
+    /** Google Cast (Chromecast, Nest speakers, Android TV): CASTV2 over TLS. */
+    CAST("Google Cast", "جوجل كاست", 8009, "Chromecast, Google / Nest speakers and displays, Android TV"),
+    /** Sonos speaker: UPnP / SOAP on port 1400. */
+    SONOS("Sonos", "سونوس", 1400, "Sonos speakers: playback, volume, groups"),
+    /** Open-Meteo weather (no API key). [IntegrationConfig.host] is only a label; coordinates are in `options`. */
+    WEATHER("Weather (Open-Meteo)", "الطقس (Open-Meteo)", 443, "Current weather and forecasts, no API key", "api.open-meteo.com"),
+    /** Calendar: CalDAV (PROPFIND / REPORT) or a read-only iCal URL. */
+    CALENDAR("Calendar", "التقويم", 443, "CalDAV server or iCal (.ics) URL"),
 }
 
 /** How the camera integration finds the video: AUTO tries ONVIF, then common MJPEG/snapshot paths, then RTSP. */
@@ -47,8 +57,16 @@ data class IntegrationConfig(
     val v720DeviceId: String = "",
     /** PV (Novatek) only: TCP port of the camera's event socket (3333 on real cameras; tests point it elsewhere). */
     val pvEventPort: Int = 3333,
+    /**
+     * Kind-specific settings (see docs/INTEGRATIONS.md): `fingerprint` (Hue pinned cert SHA-256), `latitude`, `longitude`,
+     * `units` (weather), `url`, `mode`, `calendar_path` (calendar). Values of [SECRET_OPTION_KEYS] are credentials.
+     */
+    val options: Map<String, String> = emptyMap(),
     val enabled: Boolean = true,
 )
+
+/** Option keys whose values are credentials (never shown in lists, redacted in logs). */
+val SECRET_OPTION_KEYS: Set<String> = setOf("url", "token", "app_key")
 
 /** User edits that survive the device re-announcing itself (name, room, hidden). */
 @Serializable

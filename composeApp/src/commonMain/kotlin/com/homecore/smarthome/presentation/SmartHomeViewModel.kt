@@ -307,6 +307,35 @@ class SmartHomeViewModel(private val c: AppContainer) : ViewModel() {
         }
     }
 
+    // ---- Hue / Cast / Sonos auto-discovery -----------------------------------------------
+    val foundNetworkDevices = c.networkDeviceScanner.found
+    private val _addingNetworkDevice = MutableStateFlow<String?>(null)
+    val addingNetworkDevice = _addingNetworkDevice.asStateFlow()
+    fun dismissFoundNetworkDevice(id: String) = c.cameraDiscoveryStore.dismiss(id)
+    fun scanNetworkDevicesNow() { viewModelScope.launch { c.networkDeviceScanner.scanNow(force = true) } }
+
+    /** Adds a discovered Hue bridge (link-button pairing), Cast device or Sonos speaker through the normal pairing path. */
+    fun addFoundNetworkDevice(d: com.homecore.smarthome.integration.discovery.FoundNetworkDevice) {
+        if (_addingNetworkDevice.value != null) return
+        _addingNetworkDevice.value = d.id
+        viewModelScope.launch {
+            val device = DiscoveredDevice(
+                id = d.id, name = "${d.kind.label} · ${d.label}",
+                type = if (d.kind == com.homecore.smarthome.model.IntegrationKind.HUE) com.homecore.smarthome.model.DeviceType.LIGHT else com.homecore.smarthome.model.DeviceType.SWITCH,
+                protocol = com.homecore.smarthome.model.Protocol.WIFI,
+                address = com.homecore.smarthome.integration.LanScanner.address(d.kind, if (d.port == d.kind.defaultPort) d.host else "${d.host}:${d.port}"), signalDbm = -45,
+            )
+            repo.pair(device, RoomId.ALL)
+                .onSuccess { haptics.success(); _messages.send(UiMessage("${d.label} ✓")) }
+                .onFailure { haptics.error(); _messages.send(UiMessage(it.message ?: "Pairing failed", true)) }
+            _addingNetworkDevice.value = null
+        }
+    }
+
+    /** Hue link-button pairing from the add-integration form: returns the app key and pinned fingerprint. */
+    suspend fun pairHueBridge(host: String, port: Int): Result<com.homecore.smarthome.integration.hue.HuePairResult> =
+        runCatching { c.localHubRepository.pairHue(host, port) }
+
     // ---- settings -------------------------------------------------------------------------
     // ---------------------------------------------------------------- Local Hub (standalone)
     val localIntegrations = c.localHubRepository.integrations

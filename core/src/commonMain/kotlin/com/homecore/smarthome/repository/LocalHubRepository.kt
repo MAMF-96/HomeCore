@@ -15,11 +15,25 @@ import com.homecore.smarthome.entity.EntityState
 import com.homecore.smarthome.entity.LegacyIntegrationBridge
 import com.homecore.smarthome.entity.ServiceTarget
 import com.homecore.smarthome.integration.Integration
+import com.homecore.smarthome.integration.entity.EntityIntegration
 import com.homecore.smarthome.integration.LanScanner
 import com.homecore.smarthome.integration.camera.CameraIntegration
 import com.homecore.smarthome.integration.camera.runCatchingCancellable
 import com.homecore.smarthome.integration.camera.v720.V720Integration
 import com.homecore.smarthome.integration.camera.pv.PvIntegration
+import com.homecore.smarthome.integration.calendar.CalendarIntegration
+import com.homecore.smarthome.integration.cast.CastIntegration
+import com.homecore.smarthome.integration.net.asNetHttp
+import com.homecore.smarthome.integration.net.normalizeFingerprint
+import com.homecore.smarthome.integration.sonos.SonosIntegration
+import com.homecore.smarthome.integration.weather.WeatherIntegration
+import com.homecore.smarthome.integration.discovery.FoundNetworkDevice
+import com.homecore.smarthome.integration.discovery.NativeDiscovery
+import com.homecore.smarthome.integration.entity.redactSecrets
+import com.homecore.smarthome.integration.hue.HueIntegration
+import com.homecore.smarthome.integration.hue.HueLinkButtonException
+import com.homecore.smarthome.integration.hue.HuePairResult
+import com.homecore.smarthome.integration.hue.HuePairing
 import com.homecore.smarthome.integration.http.EspHomeIntegration
 import com.homecore.smarthome.integration.http.ShellyIntegration
 import com.homecore.smarthome.integration.http.TasmotaHttpIntegration
@@ -37,6 +51,7 @@ import com.homecore.smarthome.model.IntegrationKind
 import com.homecore.smarthome.model.IntegrationStatus
 import com.homecore.smarthome.model.LocalHubState
 import com.homecore.smarthome.model.RepositorySource
+import com.homecore.smarthome.model.Protocol
 import com.homecore.smarthome.model.RoomId
 import com.homecore.smarthome.model.SmartDevice
 import com.homecore.smarthome.model.SmartScene
@@ -45,6 +60,7 @@ import com.homecore.smarthome.platform.localIpv4
 import com.homecore.smarthome.storage.PreferencesStorage
 import com.homecore.smarthome.storage.asKeyValueStore
 import io.ktor.client.HttpClient
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
@@ -238,10 +254,30 @@ class LocalHubRepository(
         IntegrationKind.CAMERA -> CameraIntegration(c, logger, http)
         IntegrationKind.V720 -> V720Integration(c, logger)
         IntegrationKind.PV_NOVATEK -> PvIntegration(c, logger, http)
+        IntegrationKind.HUE -> HueIntegration(c, logger, onFingerprint = { fp -> pinFingerprint(c.id, fp) })
+        IntegrationKind.CAST -> CastIntegration(c, logger)
+        IntegrationKind.SONOS -> SonosIntegration(c, logger, http.asNetHttp())
+        IntegrationKind.WEATHER -> WeatherIntegration(c, logger, http.asNetHttp(), homeLocation = { automationSystem?.location?.value?.let { l -> if (l.hasCoordinates) l.latitude!! to l.longitude!! else null } })
+        IntegrationKind.CALENDAR -> CalendarIntegration(c, logger, http.asNetHttp(), zone = { automationSystem?.location?.value?.zone ?: kotlinx.datetime.TimeZone.currentSystemDefault() })
+    }
+
+    /**
+     * Stores a bridge certificate fingerprint learnt on first use (trust on first use). When the stored config already carries a
+     * different fingerprint (edited meanwhile) the running integration is restarted from the stored config so the pin applies.
+     */
+    private fun pinFingerprint(id: String, fingerprint: String) {
+        var restart = false
+        mutate { s -> s.copy(integrations = s.integrations.map {
+            if (it.id != id) it
+            else if (it.options["fingerprint"].isNullOrBlank()) it.copy(options = it.options + ("fingerprint" to fingerprint))
+            else { if (normalizeFingerprint(it.options["fingerprint"]!!) != normalizeFingerprint(fingerprint)) restart = true; it }
+        }) }
+        if (restart) hubScope?.launch { lifecycle.withLock { state.value.integrations.firstOrNull { it.id == id && it.enabled }?.let { c -> stopIntegration(id); hubScope?.let { startIntegration(c, it) } } } }
     }
 
     private fun startIntegration(c: IntegrationConfig, hs: CoroutineScope) {
         val i = create(c)
+        if (i is EntityIntegration && entityRuntime != null) i.attach(entityRuntime)
         running.update { it + (c.id to i) }
         i.start(hs)
     }
@@ -283,8 +319,11 @@ class LocalHubRepository(
     override suspend fun refresh(): Result<Unit> = runCatching {
         lifecycle.withLock {
             val hs = hubScope ?: return@withLock
-            running.value.filter { it.value.health.value is IntegrationHealth.Failed }.forEach { (id, i) ->
-                stopIntegration(id); startIntegration(i.config, hs)
+            running.value.filter { it.value.health.value is IntegrationHealth.Failed }.forEach { (id, _) ->
+                // The stored config, not the running instance's: a fingerprint pinned (or an option edited) since start applies.
+                val current = state.value.integrations.firstOrNull { it.id == id }
+                stopIntegration(id)
+                if (current != null && current.enabled) startIntegration(current, hs)
             }
         }
     }
@@ -388,9 +427,44 @@ class LocalHubRepository(
         val subnets = (listOfNotNull(localIpv4()) + configured).mapNotNull { LanScanner.subnetOf(it) }.toSet()
             .ifEmpty { setOf("192.168.1", "192.168.0") }
         logger.log(LogChannel.SYSTEM, LogDirection.OUT, "LAN scan ${subnets.joinToString { "$it.0/24" }}", source = source)
-        return LanScanner(http).scan(subnets).let { f ->
+        val lan = LanScanner(http).scan(subnets).let { f ->
             f.onEach { logger.log(LogChannel.SYSTEM, LogDirection.IN, "Found ${it.name} @ ${it.address.substringAfter("://")}", source = source) }
         }.let { f -> kotlinx.coroutines.flow.flow { f.collect { d -> if (LanScanner.parseAddress(d.address)?.second?.let { LanScanner.parseTarget(it).host } !in configured) emit(d) } } }
+        // Hue, Cast and Sonos answer mDNS / SSDP, not the port scan.
+        val native = kotlinx.coroutines.flow.flow {
+            val have = state.value.integrations
+            for (d in discoverNetworkDevices(cloudFallback = true)) {
+                if (have.any { it.kind == d.kind && it.host.equals(d.host, ignoreCase = true) }) continue
+                logger.log(LogChannel.SYSTEM, LogDirection.IN, "Found ${d.kind.label} ${d.label} @ ${d.host}", source = source)
+                emit(DiscoveredDevice(
+                    id = d.id, name = "${d.kind.label} · ${d.label}",
+                    type = if (d.kind == IntegrationKind.HUE) com.homecore.smarthome.model.DeviceType.LIGHT else com.homecore.smarthome.model.DeviceType.SWITCH,
+                    protocol = Protocol.WIFI, address = LanScanner.address(d.kind, if (d.port == d.kind.defaultPort) d.host else "${d.host}:${d.port}"), signalDbm = -45,
+                ))
+            }
+        }
+        return kotlinx.coroutines.flow.merge(lan, native)
+    }
+
+    /** Hue bridges, Cast devices and Sonos speakers on the LAN (mDNS / SSDP). */
+    suspend fun discoverNetworkDevices(cloudFallback: Boolean = false): List<FoundNetworkDevice> =
+        runCatchingCancellable { NativeDiscovery.discover(http.asNetHttp(), cloudFallback = cloudFallback) }.getOrDefault(emptyList())
+
+    /**
+     * Link-button pairing with a Hue bridge: waits up to [timeoutMs] for the button to be pressed. Returns the app key and the
+     * certificate fingerprint pinned on the way; store them with [addIntegration] (key in `password`, fingerprint in `options`).
+     */
+    suspend fun pairHue(host: String, port: Int = 443, scheme: String = "https", timeoutMs: Long = 30_000, pollMs: Long = 2_000): HuePairResult {
+        notify("Press the link button on the Hue bridge ($host)")
+        return try {
+            HuePairing.pair(host, port, scheme, timeoutMs, pollMs)
+        } catch (e: HueLinkButtonException) {
+            throw CommandFailedException(e.message ?: "Press the link button on the Hue bridge")
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            throw CommandFailedException(redactSecrets(e.message ?: "Hue pairing failed"))
+        }
     }
 
     override suspend fun pair(device: DiscoveredDevice, room: RoomId): Result<SmartDevice> = runCatchingCancellable {
@@ -398,10 +472,34 @@ class LocalHubRepository(
         // Cameras found by ONVIF WS-Discovery may live on a non-80 port / non-standard path: `camera://ip:port/path`.
         val t = LanScanner.parseTarget(target)
         val host = t.host
-        val cfg = addIntegration(IntegrationConfig(
-            id = "", kind = kind, name = device.name.substringAfter("· ").ifBlank { kind.label }, host = host,
-            port = t.port ?: kind.defaultPort, onvifPath = t.path ?: DEFAULT_ONVIF_PATH,
-        ))
+        val entityKind = kind == IntegrationKind.HUE || kind == IntegrationKind.CAST || kind == IntegrationKind.SONOS
+        val name = device.name.substringAfter("· ").ifBlank { kind.label }
+        val cfg = when (kind) {
+            IntegrationKind.HUE -> {
+                val paired = pairHue(host, t.port ?: kind.defaultPort)
+                addIntegration(IntegrationConfig(
+                    id = "", kind = kind, name = name, host = host, port = t.port ?: kind.defaultPort, password = paired.appKey,
+                    options = listOfNotNull(paired.fingerprint?.let { "fingerprint" to it }, "bridge_id" to paired.bridgeId).toMap(),
+                ))
+            }
+            else -> addIntegration(IntegrationConfig(
+                id = "", kind = kind, name = name, host = host,
+                port = t.port ?: kind.defaultPort, onvifPath = t.path ?: DEFAULT_ONVIF_PATH,
+            ))
+        }
+        if (entityKind) {
+            // These integrations publish entities (lights show up as devices, players do not): wait for the first answer.
+            val outcome = withTimeoutOrNull(15_000) {
+                running.flatMapLatest { m -> m[cfg.id]?.health ?: flowOf(IntegrationHealth.Connecting) }.first { it is IntegrationHealth.Online || it is IntegrationHealth.Failed }
+            } ?: throw CommandFailedException("${kind.label} @ $host added, but it did not answer yet")
+            if (outcome is IntegrationHealth.Failed) throw CommandFailedException("${kind.label} @ $host: ${outcome.message}")
+            val own = rawDevices.value.filter { it.id.startsWith(cfg.id + ":") }
+            if (room != RoomId.ALL && own.isNotEmpty()) mutate { s -> s.copy(overrides = s.overrides + own.associate { it.id to (s.overrides[it.id] ?: DeviceOverride()).copy(room = room) }) }
+            return@runCatchingCancellable (own.firstOrNull() ?: SmartDevice(
+                id = "${cfg.id}:player", name = cfg.name, nameAr = cfg.name, room = room, type = com.homecore.smarthome.model.DeviceType.SWITCH,
+                protocol = Protocol.LAN, ipAddress = host,
+            )).copy(room = room)
+        }
         val first = withTimeoutOrNull(if (kind == IntegrationKind.CAMERA) 20_000 else 10_000) {
             rawDevices.first { list -> list.any { it.id.startsWith(cfg.id + ":") } }
         }?.filter { it.id.startsWith(cfg.id + ":") }

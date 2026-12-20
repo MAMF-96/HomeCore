@@ -97,9 +97,9 @@ Status: ✅ engine in `:core` (`automation/`, `template/`, `yaml/`), running in 
 - **M1.5** Visual + YAML editor with validation and trace viewer; AI assist.
 
 ### Phase 2: integrations
-- **M2.1** Weather (Open-Meteo, met.no) and calendar (ICS, CalDAV).
-- **M2.2** Philips Hue (CLIP v2, SSE, link-button pairing, cert pin).
-- **M2.3** Sonos (UPnP/SOAP) and Chromecast (CASTV2 protobuf over TLS, best-effort).
+- **M2.1** ✅ Weather (Open-Meteo) and calendar (iCal URL, CalDAV, `calendar` trigger); met.no is open. See `docs/INTEGRATIONS.md`.
+- **M2.2** ✅ Philips Hue (CLIP v2, SSE, link-button pairing, cert pin on first use). Not verified on a real bridge.
+- **M2.3** ✅ Sonos (UPnP/SOAP, polling; GENA open) and Chromecast (CASTV2 protobuf over TLS). Not verified on real devices.
 - **M2.4** Z-Wave via `zwave-js-server` WebSocket sidecar.
 - **M2.5** Matter via `python-matter-server` sidecar; phone commissioning via Google Play Services / iOS MatterSupport; native SDK later (research).
 - **M2.6** HomeKit Bridge (HAP-Java) and HomeKit Controller (HAP over IP, BouncyCastle).

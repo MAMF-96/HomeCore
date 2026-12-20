@@ -16,6 +16,7 @@ HOMECORE_DATA=./data server/build/install/server/bin/server
 | `HOMECORE_HOST` | `0.0.0.0` | Bind address |
 | `HOMECORE_PORT` | `8123` | HTTP and WebSocket port |
 | `HOMECORE_LOCATION_NAME` | `Home` | Reported by `get_config` / `GET /api/config`, and the mDNS instance name |
+| `HOMECORE_ALLOW_INSECURE_TEST` | unset | `1` lets a Hue integration with `options.scheme=http` + `allow_insecure_test=true` use plain http (simulator / tests only) |
 | `HOMECORE_MDNS` | on | `0`/`false`/`off` stops advertising `_homecore._tcp` over mDNS |
 | `HOMECORE_RECORDER_KEEP_DAYS` | `10` | Days of history kept in `data/homecore.db`; `0` disables the recorder |
 | `HOMECORE_PUBLIC_HOST` | this machine's LAN address | Host written into pairing QR payloads (set it when the server sits behind NAT or a proxy). The `Host` header of a request is never used |
@@ -195,7 +196,7 @@ Commands: `get_states`, `get_services`, `call_service` (`domain`, `service`, `se
 `subscribe_events` (`event_type` optional), `subscribe_entities` (`entity_ids` optional), `unsubscribe_events`
 (`subscription`, also ends `subscribe_entities`), `ping`, `get_config`, `auth/current_user`,
 `auth/long_lived_access_token`, `history/history_during_period`, `config/{area,device,entity}_registry/list`, the
-automation commands below; admin only: `homecore/integrations/list|upsert|remove`, `homecore/users/list|create`.
+automation commands below; admin only: `homecore/integrations/list|upsert|remove|hue_pair|discover`, `homecore/users/list|create`.
 Errors come back as `{"id":…,"type":"result","success":false,"error":{"code":"…","message":"…"}}` with codes
 `invalid_format`, `unknown_command`, `not_found`, `service_failed`, `unauthorized`, `not_supported`, `template_error`,
 `unknown_error`.
@@ -251,10 +252,22 @@ peer is judged by its own address. A request from loopback or a `HOMECORE_TRUSTE
 > {"id":10,"type":"homecore/integrations/upsert","config":{"id":"mqtt-main","kind":"MQTT","name":"Broker","host":"192.168.1.10","username":"hc","password":"…"}}
 > {"id":11,"type":"homecore/integrations/list"}     # configs without passwords, plus has_password, health, device_count
 > {"id":12,"type":"homecore/integrations/remove","entry_id":"mqtt-main"}
+> {"id":13,"type":"homecore/integrations/hue_pair","host":"192.168.1.20"}   # press the bridge's link button; answers app_key, fingerprint, bridge_id
+> {"id":14,"type":"homecore/integrations/discover"}                          # Hue / Cast / Sonos via mDNS + SSDP
+> {"id":15,"type":"call_service","domain":"weather","service":"get_forecasts","service_data":{"type":"daily"},"target":{"entity_id":"weather.home"},"return_response":true}
 ```
 
+Native integrations (Hue, Cast, Sonos, Open-Meteo weather, calendar) take kind-specific `options`; see `docs/INTEGRATIONS.md`
+for the fields. `list` shows secret option values (`url`, `token`, `app_key`) as `REDACTED`; sending the marker back keeps the stored
+value. `hue_pair` waits up to `timeout_ms` (default 30 000) for the link button and returns the new app key once: store it in
+`password` with `homecore/integrations/upsert` (kind `HUE`, plus `options.fingerprint`). `call_service` with `"return_response": true`
+answers `{context, response}` (response keyed by entity id, redacted).
+
 Changes are persisted in the hub state (`data/local_hub_state_json.json`). An update without `password` keeps the
-stored one. Entries listed in `integrations.json` are re-applied at every start and override WebSocket edits of the
+stored one; likewise an update without `options`, or with `options` that omit `fingerprint` / a secret key (`url`, `token`, `app_key`),
+keeps the stored value (send the key as `""` to clear it). Stored secrets do not follow an integration to another destination: changing
+kind, host, port, `options.scheme`, `options.calendar_path` or the feed `url` requires the password / secret options again, and a
+stored `fingerprint` is dropped when kind, host or port change. Entries listed in `integrations.json` are re-applied at every start and override WebSocket edits of the
 same `id`.
 
 ## REST API (`/api/`)
@@ -279,7 +292,7 @@ States and events are redacted before they are sent over REST or WebSocket. A ke
 `privatekey`, `credential` or `authorization`, or equals `pass` or `pwd`. In every string, `scheme://user:pass@host`
 becomes `scheme://host`: the userinfo is matched up to the last `@` before whitespace (so `@`, `?` and `/` inside a
 password are covered; the cost is that a URL with a later `@` in its path or query is cut too). Credential query
-parameters (`pwd`, `pass`, `password`, `token`, `key`, `apikey`, `auth`, `sig`, `user`, `loginuse`, `loginpas`, …) get
+parameters (`pwd`, `pass`, `password`, `token`, `key`, `apikey`, `auth`, `authsig`, `sig`, `signature`, `x-amz-signature`, `x-amz-credential`, `user`, `loginuse`, `loginpas`, …) and Google `/private-<token>/` path segments get
 the value `REDACTED`. Integration configs (with passwords) are never exposed by the API.
 
 ## The app as a client

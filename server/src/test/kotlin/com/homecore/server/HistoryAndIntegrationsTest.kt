@@ -115,4 +115,31 @@ class HistoryAndIntegrationsTest {
             }
         }
     }
+
+    @Test
+    fun secretOptionsAreRedactedInListsAndKeptWhenSentBackAsTheMarker() = ServerHarness().use { h ->
+        testApplication {
+            application { homecoreModule(h.ctx) }
+            createClient { install(ClientWebSockets) }.webSocket("/api/websocket") {
+                assertTrue(authenticate(h.owner))
+                fun cfg(url: String, name: String = "Family") = buildJsonObject {
+                    put("id", "cal-main"); put("kind", "CALENDAR"); put("name", name); put("host", "calendar.example.com"); put("enabled", false)
+                    put("options", buildJsonObject { put("url", url); put("mode", "ical") })
+                }
+                val saved = ask(1, "homecore/integrations/upsert") { put("config", cfg("https://calendar.example.com/feed.ics?token=s3cret")) }
+                assertTrue(saved.success(), saved.toString())
+                assertTrue("s3cret" !in saved.toString())
+                assertTrue("s3cret" !in ask(2, "homecore/integrations/list") {}.toString())
+
+                // What `list` shows (the marker) is not a new URL.
+                assertTrue(ask(3, "homecore/integrations/upsert") { put("config", cfg("REDACTED", name = "Renamed")) }.success())
+                val stored = h.hub.integrationConfigs().single()
+                assertEquals("https://calendar.example.com/feed.ics?token=s3cret", stored.options["url"])
+                assertEquals("Renamed", stored.name)
+
+                // Bad input is refused before anything runs.
+                assertEquals("invalid_format", ask(4, "homecore/integrations/hue_pair") { put("host", "") }.errorCode())
+            }
+        }
+    }
 }

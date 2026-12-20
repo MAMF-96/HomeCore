@@ -1,6 +1,10 @@
 """Simulated LAN: Zigbee2MQTT bridge, HA-discovery plug, Tasmota (MQTT), Shelly Gen2, Tasmota HTTP, ESPHome web_server,
 and an ONVIF / MJPEG / snapshot IP camera on :8084 (user admin / password cam123 for ONVIF WS-Security),
-a V720 camera on :6123, and LawMate PV cameras: Novatek on :8085 (events on TCP :3333) and HiSilicon on :8086."""
+a V720 camera on :6123, and LawMate PV cameras: Novatek on :8085 (events on TCP :3333) and HiSilicon on :8086.
+Native integrations (plain HTTP, the apps are pointed here with options.scheme=http): a Philips Hue bridge on :8087
+(link-button pairing, CLIP v2 resources, PUT, SSE /eventstream/clip/v2; GET /sim/press-link, /sim/button, /sim/state),
+a Sonos player on :8088 (device description + AVTransport / RenderingControl / ZoneGroupTopology SOAP; GET /sim/state),
+and Open-Meteo + an iCal feed on :8089 (/v1/forecast, /feed.ics)."""
 import json, threading, time, sys, io, base64, hashlib, re, datetime, os
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs
@@ -633,6 +637,172 @@ class HisiCam(BaseHTTPRequestHandler):
             if f and f[2] != "1": del h["files"][q["name"]]; return self.ok()
             return self.fail()
         self.fail(-1)
+
+# ---------------------------------------------------------------- Philips Hue bridge (CLIP v2) on :8087
+HUE_PORT = int(os.environ.get("HUE_SIM_PORT", "8087"))
+HUE_KEY = "simhuekey0123456789"
+hue_lock = threading.Lock()
+hue = {"linked": False, "listeners": [], "puts": [],
+       "light": {"id": "11111111-aaaa-bbbb-cccc-000000000001", "type": "light", "owner": {"rid": "d0000000-0000-0000-0000-000000000001", "rtype": "device"},
+                 "on": {"on": False}, "dimming": {"brightness": 50.0},
+                 "color_temperature": {"mirek": 366, "mirek_valid": True, "mirek_schema": {"mirek_minimum": 153, "mirek_maximum": 500}},
+                 "color": {"xy": {"x": 0.4, "y": 0.4}}}}
+def hue_resources():
+    return [
+        {"id": "d0000000-0000-0000-0000-000000000001", "type": "device", "metadata": {"name": "Sim Lamp"}, "product_data": {"manufacturer_name": "Signify", "product_name": "Hue color lamp"}},
+        hue["light"],
+        {"id": "d0000000-0000-0000-0000-000000000002", "type": "device", "metadata": {"name": "Sim Dimmer"}},
+        {"id": "b0000000-0000-0000-0000-000000000001", "type": "button", "owner": {"rid": "d0000000-0000-0000-0000-000000000002", "rtype": "device"},
+         "metadata": {"control_id": 1}, "button": {"last_event": "initial_press"}},
+        {"id": "d0000000-0000-0000-0000-000000000003", "type": "device", "metadata": {"name": "Sim Motion"}},
+        {"id": "e0000000-0000-0000-0000-000000000001", "type": "motion", "owner": {"rid": "d0000000-0000-0000-0000-000000000003", "rtype": "device"}, "motion": {"motion": False, "motion_valid": True}},
+        {"id": "e0000000-0000-0000-0000-000000000002", "type": "temperature", "owner": {"rid": "d0000000-0000-0000-0000-000000000003", "rtype": "device"}, "temperature": {"temperature": 20.5, "temperature_valid": True}},
+    ]
+def hue_push(data):
+    ev = json.dumps([{"id": "evt", "type": "update", "creationtime": "2026-01-01T00:00:00Z", "data": data}])
+    for q in list(hue["listeners"]): q.append("data: " + ev + "\n\n")
+def deep(a, b):
+    for k, v in b.items():
+        if isinstance(v, dict) and isinstance(a.get(k), dict): deep(a[k], v)
+        else: a[k] = v
+class HueBridge(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+    def log_message(self, *a): pass
+    def send_json(self, o, code=200):
+        b = json.dumps(o).encode(); self.send_response(code); self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(b))); self.end_headers(); self.wfile.write(b)
+    def authed(self):
+        if self.headers.get("hue-application-key") == HUE_KEY: return True
+        self.send_json({"errors": [{"description": "unauthorized user"}]}, 403); return False
+    def do_GET(self):
+        u = urlparse(self.path); q = parse_qs(u.query)
+        if u.path == "/api/config": return self.send_json({"name": "Sim Hue Bridge", "bridgeid": "001788FFFE5111AB", "modelid": "BSB002", "swversion": "1962097030", "apiversion": "1.60.0"})
+        if u.path == "/sim/press-link": hue["linked"] = True; return self.send_json({"ok": True})
+        if u.path == "/sim/reset":
+            hue["linked"] = False; hue["puts"].clear(); hue["light"]["on"]["on"] = False; return self.send_json({"ok": True})
+        if u.path == "/sim/state": return self.send_json({"light": hue["light"], "puts": hue["puts"], "listeners": len(hue["listeners"])})
+        if u.path == "/sim/button":
+            hue_push([{"id": "b0000000-0000-0000-0000-000000000001", "type": "button", "button": {"button_report": {"event": q.get("event", ["short_release"])[0]}}}]); return self.send_json({"ok": True})
+        if u.path == "/sim/motion":
+            hue_push([{"id": "e0000000-0000-0000-0000-000000000001", "type": "motion", "motion": {"motion": q.get("on", ["1"])[0] == "1", "motion_valid": True}}]); return self.send_json({"ok": True})
+        if u.path == "/clip/v2/resource":
+            if self.authed(): self.send_json({"errors": [], "data": hue_resources()})
+            return
+        if u.path == "/eventstream/clip/v2":
+            if not self.authed(): return
+            self.send_response(200); self.send_header("Content-Type", "text/event-stream"); self.send_header("Cache-Control", "no-cache"); self.send_header("Connection", "close"); self.end_headers()
+            box = []; hue["listeners"].append(box)
+            try:
+                self.wfile.write(b": hi\n\n"); self.wfile.flush()
+                while True:
+                    while box: self.wfile.write(box.pop(0).encode()); self.wfile.flush()
+                    time.sleep(0.05)
+            except Exception: pass
+            finally:
+                if box in hue["listeners"]: hue["listeners"].remove(box)
+            self.close_connection = True; return
+        self.send_json({}, 404)
+    def do_POST(self):
+        n = int(self.headers.get("Content-Length") or 0); body = self.rfile.read(n).decode() if n else ""
+        if urlparse(self.path).path == "/api":
+            if not hue["linked"]: return self.send_json([{"error": {"type": 101, "address": "", "description": "link button not pressed"}}])
+            return self.send_json([{"success": {"username": HUE_KEY, "clientkey": "SIMCLIENTKEY"}}])
+        self.send_json({}, 404)
+    def do_PUT(self):
+        n = int(self.headers.get("Content-Length") or 0); body = json.loads(self.rfile.read(n).decode() or "{}")
+        if not self.authed(): return
+        parts = urlparse(self.path).path.strip("/").split("/")
+        if parts[:3] == ["clip", "v2", "resource"] and len(parts) == 5 and parts[3] == "light" and parts[4] == hue["light"]["id"]:
+            print("HUE <- PUT", json.dumps(body), flush=True)
+            hue["puts"].append(body); deep(hue["light"], body)
+            if "color" in body: hue["light"]["color_temperature"]["mirek_valid"] = False
+            hue_push([dict(body, id=hue["light"]["id"], type="light")])
+            return self.send_json({"errors": [], "data": [{"rid": hue["light"]["id"], "rtype": "light"}]})
+        self.send_json({"errors": [{"description": "not found"}]}, 404)
+class ThreadingHue(ThreadingHTTPServer): daemon_threads = True
+
+# ---------------------------------------------------------------- Sonos player on :8088
+SONOS_PORT = int(os.environ.get("SONOS_SIM_PORT", "8088"))
+sonos = {"state": "STOPPED", "volume": 20, "mute": 0, "uri": "", "calls": []}
+def sonos_resp(action, service, **kv):
+    inner = "".join("<%s>%s</%s>" % (k, v, k) for k, v in kv.items())
+    return ('<?xml version="1.0"?><s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/" s:encodingStyle="http://schemas.xmlsoap.org/soap/encoding/"><s:Body>'
+            '<u:%sResponse xmlns:u="%s">%s</u:%sResponse></s:Body></s:Envelope>' % (action, service, inner, action)).encode()
+def esc(t): return t.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace('"', "&quot;")
+class SonosPlayer(BaseHTTPRequestHandler):
+    def log_message(self, *a): pass
+    def send_body(self, code, ctype, b):
+        self.send_response(code); self.send_header("Content-Type", ctype); self.send_header("Content-Length", str(len(b))); self.end_headers(); self.wfile.write(b)
+    def do_GET(self):
+        path = urlparse(self.path).path
+        if path == "/xml/device_description.xml":
+            return self.send_body(200, "text/xml", b'<?xml version="1.0"?><root xmlns="urn:schemas-upnp-org:device-1-0"><device><deviceType>urn:schemas-upnp-org:device:ZonePlayer:1</deviceType><friendlyName>127.0.0.1 - Sonos One</friendlyName><modelName>Sonos One</modelName><modelNumber>S18</modelNumber><softwareVersion>70.3-35220</softwareVersion><roomName>Sim Room</roomName><UDN>uuid:RINCON_SIM0000001400</UDN></device></root>')
+        if path == "/sim/state": return self.send_body(200, "application/json", json.dumps(sonos).encode())
+        if path == "/sim/reset": sonos.update(state="STOPPED", volume=20, mute=0, uri="", calls=[]); return self.send_body(200, "application/json", b"{}")
+        self.send_body(404, "text/plain", b"")
+    def do_POST(self):
+        n = int(self.headers.get("Content-Length") or 0); body = self.rfile.read(n).decode()
+        action_h = (self.headers.get("SOAPACTION") or "").strip('"'); svc, _, action = action_h.partition("#")
+        def arg(name):
+            m = re.search("<%s>(.*?)</%s>" % (name, name), body, re.S); return m.group(1) if m else ""
+        sonos["calls"].append(action + ("" if not arg("DesiredVolume") else "=" + arg("DesiredVolume")))
+        print("SONOS <-", action, body[:120], flush=True)
+        r = None
+        if action == "GetTransportInfo": r = sonos_resp(action, svc, CurrentTransportState=sonos["state"], CurrentTransportStatus="OK", CurrentSpeed="1")
+        elif action == "GetPositionInfo":
+            didl = '<DIDL-Lite xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:upnp="urn:schemas-upnp-org:metadata-1-0/upnp/" xmlns="urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/"><item id="1"><dc:title>Sim Song</dc:title><dc:creator>Sim Band</dc:creator></item></DIDL-Lite>'
+            r = sonos_resp(action, svc, Track=1, TrackDuration="0:03:00", TrackMetaData=esc(didl), TrackURI=esc(sonos["uri"]), RelTime="0:00:05")
+        elif action == "GetMediaInfo": r = sonos_resp(action, svc, CurrentURI=esc(sonos["uri"]), NrTracks=1)
+        elif action == "GetVolume": r = sonos_resp(action, svc, CurrentVolume=sonos["volume"])
+        elif action == "GetMute": r = sonos_resp(action, svc, CurrentMute=sonos["mute"])
+        elif action == "GetZoneGroupState":
+            zg = '<ZoneGroups><ZoneGroup Coordinator="RINCON_SIM0000001400" ID="RINCON_SIM0000001400:1"><ZoneGroupMember UUID="RINCON_SIM0000001400" Location="http://127.0.0.1:%d/xml/device_description.xml" ZoneName="Sim Room"/></ZoneGroup></ZoneGroups>' % SONOS_PORT
+            r = sonos_resp(action, svc, ZoneGroupState=esc(zg))
+        elif action == "SetVolume": sonos["volume"] = int(arg("DesiredVolume")); r = sonos_resp(action, svc)
+        elif action == "SetMute": sonos["mute"] = int(arg("DesiredMute")); r = sonos_resp(action, svc)
+        elif action == "Play": sonos["state"] = "PLAYING"; r = sonos_resp(action, svc)
+        elif action == "Pause": sonos["state"] = "PAUSED_PLAYBACK"; r = sonos_resp(action, svc)
+        elif action == "Stop": sonos["state"] = "STOPPED"; r = sonos_resp(action, svc)
+        elif action == "SetAVTransportURI": sonos["uri"] = arg("CurrentURI").replace("&amp;", "&"); r = sonos_resp(action, svc)
+        elif action: r = sonos_resp(action, svc)
+        if r is None: return self.send_body(500, "text/xml", b"")
+        self.send_body(200, "text/xml", r)
+
+# ---------------------------------------------------------------- Open-Meteo + iCal feed on :8089
+WX_PORT = int(os.environ.get("WX_SIM_PORT", "8089"))
+def ics_feed():
+    now = datetime.datetime.now(datetime.timezone.utc)
+    def f(d): return d.strftime("%Y%m%dT%H%M%SZ")
+    cur_s, cur_e = now - datetime.timedelta(minutes=30), now + datetime.timedelta(minutes=30)
+    nxt_s, nxt_e = now + datetime.timedelta(hours=3), now + datetime.timedelta(hours=4)
+    day = (now + datetime.timedelta(days=1)).replace(hour=7, minute=0, second=0, microsecond=0)
+    ev = lambda uid, s, e, name, extra="": "BEGIN:VEVENT\r\nUID:%s\r\nDTSTAMP:%s\r\nDTSTART:%s\r\nDTEND:%s\r\nSUMMARY:%s\r\n%sEND:VEVENT\r\n" % (uid, f(now), f(s), f(e), name, extra)
+    return ("BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//sim//EN\r\n" + ev("cur@sim", cur_s, cur_e, "Sim Meeting") + ev("next@sim", nxt_s, nxt_e, "Sim Dinner") +
+            ev("daily@sim", day, day + datetime.timedelta(minutes=15), "Sim Standup", "RRULE:FREQ=DAILY;COUNT=5\r\n") + "END:VCALENDAR\r\n").encode()
+class WxHandler(BaseHTTPRequestHandler):
+    def log_message(self, *a): pass
+    def send_body(self, ctype, b):
+        self.send_response(200); self.send_header("Content-Type", ctype); self.send_header("Content-Length", str(len(b))); self.end_headers(); self.wfile.write(b)
+    def do_GET(self):
+        u = urlparse(self.path); q = parse_qs(u.query)
+        if u.path == "/v1/forecast":
+            print("WX <-", u.query[:80], flush=True)
+            today = datetime.date.today()
+            hours = [(datetime.datetime.now().replace(minute=0, second=0, microsecond=0) + datetime.timedelta(hours=i)).strftime("%Y-%m-%dT%H:%M") for i in range(6)]
+            days = [(today + datetime.timedelta(days=i)).isoformat() for i in range(3)]
+            body = {"latitude": float(q.get("latitude", ["0"])[0]), "longitude": float(q.get("longitude", ["0"])[0]), "timezone": "GMT", "utc_offset_seconds": 0,
+                    "current": {"time": hours[0], "temperature_2m": 18.5, "relative_humidity_2m": 60, "apparent_temperature": 17.0, "is_day": 1, "precipitation": 0.0, "weather_code": 2, "cloud_cover": 40, "pressure_msl": 1015.0, "wind_speed_10m": 9.0, "wind_direction_10m": 270, "wind_gusts_10m": 18.0},
+                    "hourly": {"time": hours, "temperature_2m": [18 + i for i in range(6)], "weather_code": [2] * 6, "is_day": [1] * 6, "precipitation_probability": [10] * 6},
+                    "daily": {"time": days, "weather_code": [2, 61, 3], "temperature_2m_max": [21.0, 19.0, 18.0], "temperature_2m_min": [11.0, 10.0, 9.0], "sunrise": [d + "T06:00" for d in days], "sunset": [d + "T19:00" for d in days]}}
+            return self.send_body("application/json", json.dumps(body).encode())
+        if u.path == "/feed.ics": return self.send_body("text/calendar", ics_feed())
+        self.send_response(404); self.send_header("Content-Length", "0"); self.end_headers()
+
+for port, handler in ((HUE_PORT, HueBridge), (SONOS_PORT, SonosPlayer), (WX_PORT, WxHandler)):
+    try:
+        threading.Thread(target=(ThreadingHue if handler is HueBridge else ThreadingHTTPServer)(("127.0.0.1", port), handler).serve_forever, daemon=True).start()
+    except OSError as e:
+        print("native sim on", port, "disabled:", e, flush=True)
 
 for port, handler in ((NVT_PORT, NovatekCam), (HISI_PORT, HisiCam)):
     try:
