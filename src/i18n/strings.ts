@@ -3,6 +3,7 @@ import type { Language } from '../types/smartHome';
 export const STRINGS: Record<Language, {
   appName: string;
   navHome: string;
+  navCameras: string;
   navScenes: string;
   navDevices: string;
   navSettings: string;
@@ -21,12 +22,16 @@ export const STRINGS: Record<Language, {
   roomLiving: string;
   roomBedroom: string;
   roomKitchen: string;
+  roomOther: string;
   activeDevices: string;
   totalPower: string;
+  energyToday: string;
   homeStatus: string;
   statusNominal: string;
   statusLiveOffline: string;
   statusMock: string;
+  oneTapScenes: string;
+  turnOffRoom: string;
   on: string;
   off: string;
   offline: string;
@@ -50,6 +55,19 @@ export const STRINGS: Record<Language, {
   readOnlySensor: string;
   deviceDetails: string;
   selectDevicePrompt: string;
+  camerasTitle: string;
+  liveTab: string;
+  mediaTab: string;
+  layoutLabel: string;
+  scanNow: string;
+  scanning: string;
+  addCamera: string;
+  newCamerasFound: string;
+  noCamerasYet: string;
+  photoBtn: string;
+  recordBtn: string;
+  stopBtn: string;
+  noMediaYet: string;
   scenesTitle: string;
   scenesSubtitle: string;
   runScene: string;
@@ -58,11 +76,13 @@ export const STRINGS: Record<Language, {
   discoveryTitle: string;
   discoverySubtitle: string;
   scanNetwork: string;
-  scanning: string;
   addDevice: string;
   added: string;
-  noDiscovered: string;
   settingsTitle: string;
+  backendTitle: string;
+  integrationsTitle: string;
+  integrationsSubtitle: string;
+  addIntegration: string;
   hubConfigTitle: string;
   brokerHost: string;
   mqttPort: string;
@@ -109,35 +129,41 @@ export const STRINGS: Record<Language, {
   liveRepoError: string;
   mockErrorInjected: string;
   allOff: string;
-  allLightsOn: string;
+  logbookTitle: string;
+  historyLabel: string;
 }> = {
   en: {
     appName: 'HomeCore',
     navHome: 'Home',
+    navCameras: 'Cameras',
     navScenes: 'Scenes',
     navDevices: 'Devices',
     navSettings: 'Settings',
     navCode: 'KMP Code',
     mockBanner: 'Mock mode active',
-    mockBannerDetail: 'Simulated devices, latency, and telemetry are enabled.',
+    mockBannerDetail: 'Simulated devices, latency, and camera feeds are enabled.',
     dismiss: 'Dismiss',
-    switchToLive: 'Switch to Live',
-    voiceCommand: 'Voice Command',
+    switchToLive: 'Use my devices',
+    voiceCommand: 'Command',
     voicePlaceholder: 'Try "Turn on living room light", "Set AC to 22", or "شغل نور الصالة"',
-    voiceHint: 'Supports English and Arabic natural commands mapped to Alexa & Google schemas.',
+    voiceHint: 'Ctrl/Cmd + K anytime · Supports English & Arabic mapped to Alexa & Google schemas.',
     runCommand: 'Run',
     listening: 'Listening…',
     voiceUnsupported: 'Speech recognition unavailable in this browser — type a command instead.',
-    roomAll: 'All Rooms',
+    roomAll: 'All',
     roomLiving: 'Living Room',
     roomBedroom: 'Bedroom',
     roomKitchen: 'Kitchen',
+    roomOther: 'Other',
     activeDevices: 'Active',
-    totalPower: 'Power Draw',
+    totalPower: 'Power',
+    energyToday: 'Energy',
     homeStatus: 'Repository',
     statusNominal: 'All nominal',
     statusLiveOffline: 'Hub unreachable',
     statusMock: 'Mock active',
+    oneTapScenes: 'Quick Scenes',
+    turnOffRoom: 'Turn off',
     on: 'On',
     off: 'Off',
     offline: 'Offline',
@@ -160,20 +186,35 @@ export const STRINGS: Record<Language, {
     high: 'High',
     readOnlySensor: 'Environmental telemetry is read-only and updates automatically.',
     deviceDetails: 'Device Controls',
-    selectDevicePrompt: 'Select any device card to inspect power draw, brightness, temperature, or JSON state.',
+    selectDevicePrompt: 'Select any device or camera to inspect controls, history, and JSON state.',
+    camerasTitle: 'Cameras',
+    liveTab: 'Live',
+    mediaTab: 'Media',
+    layoutLabel: 'Layout',
+    scanNow: 'Scan now',
+    scanning: 'Scanning…',
+    addCamera: 'Add camera',
+    newCamerasFound: 'New cameras found on network',
+    noCamerasYet: 'No cameras yet',
+    photoBtn: 'Photo',
+    recordBtn: 'Record',
+    stopBtn: 'Stop',
+    noMediaYet: 'No saved photos or videos yet. Take a snapshot or record from any live camera.',
     scenesTitle: 'Scenes & Automation',
-    scenesSubtitle: 'One-tap room moods and local conditional rules across MQTT, Matter, and Wi-Fi.',
+    scenesSubtitle: 'One-tap room moods and Home Assistant–style triggers, conditions, and actions.',
     runScene: 'Activate',
     automationTitle: 'Automation Rules',
     addRule: 'Add Rule',
     discoveryTitle: 'Device Discovery',
-    discoverySubtitle: 'Scan local LAN, MQTT topics, and Matter fabrics to pair smart hardware.',
+    discoverySubtitle: 'Scan local LAN, MQTT topics, Shelly, Tasmota, ESPHome, and ONVIF cameras.',
     scanNetwork: 'Scan Network',
-    scanning: 'Scanning…',
     addDevice: 'Pair Device',
     added: 'Paired',
-    noDiscovered: 'No unpaired devices found. Click Scan Network to broadcast mDNS discovery.',
     settingsTitle: 'Settings',
+    backendTitle: 'Hub Backend',
+    integrationsTitle: 'Local Integrations',
+    integrationsSubtitle: 'The app is the hub — direct LAN control for MQTT, Shelly, Tasmota, ESPHome, ONVIF, V720, and PV/LawMate.',
+    addIntegration: 'Add Integration',
     hubConfigTitle: 'Hub & MQTT Broker',
     brokerHost: 'Broker / Hub Host',
     mqttPort: 'MQTT Port',
@@ -212,7 +253,7 @@ export const STRINGS: Record<Language, {
     desktopView: 'Desktop',
     mobileView: 'Mobile',
     codeTitle: 'Kotlin Multiplatform Source',
-    codeSubtitle: 'Complete Compose Multiplatform project deliverables targeting Android, iOS, and Desktop JVM.',
+    codeSubtitle: 'Live workspace snapshot targeting Android, iOS, Desktop JVM, and WasmJS.',
     copyFile: 'Copy File',
     copied: 'Copied',
     downloadFile: 'Download',
@@ -220,35 +261,41 @@ export const STRINGS: Record<Language, {
     liveRepoError: 'Live Hub unreachable. Switch back to Mock Mode or check broker address.',
     mockErrorInjected: 'Simulated error: device ACK timeout',
     allOff: 'All Off',
-    allLightsOn: 'Lights On',
+    logbookTitle: 'Logbook',
+    historyLabel: 'History',
   },
   ar: {
     appName: 'هوم كور',
     navHome: 'الرئيسية',
+    navCameras: 'الكاميرات',
     navScenes: 'المشاهد',
     navDevices: 'الأجهزة',
     navSettings: 'الإعدادات',
     navCode: 'أكواد KMP',
     mockBanner: 'وضع المحاكاة نشط',
-    mockBannerDetail: 'يتم الآن تشغيل أجهزة وبيانات وتأخير شبكة افتراضي.',
+    mockBannerDetail: 'يتم الآن تشغيل أجهزة وتأخير شبكة وبث كاميرات افتراضي.',
     dismiss: 'إخفاء',
-    switchToLive: 'التحويل للمباشر',
+    switchToLive: 'استخدم أجهزتي',
     voiceCommand: 'أمر صوتي',
     voicePlaceholder: 'جرب: "شغل نور الصالة" أو "خلي التكييف على 22" أو "Turn off AC"',
-    voiceHint: 'يدعم الأوامر العربية والإنجليزية ويحولها لمخططات Alexa و Google.',
+    voiceHint: 'اختصار Ctrl/Cmd + K · يدعم العربية والإنجليزية لمخططات Alexa و Google.',
     runCommand: 'تنفيذ',
     listening: 'جاري الاستماع…',
     voiceUnsupported: 'التعرف الصوتي غير مدعوم هنا — اكتب الأمر مباشرة.',
-    roomAll: 'كل الغرف',
+    roomAll: 'الكل',
     roomLiving: 'الصالة',
     roomBedroom: 'غرفة النوم',
     roomKitchen: 'المطبخ',
+    roomOther: 'أخرى',
     activeDevices: 'نشط',
-    totalPower: 'الاستهلاك',
+    totalPower: 'الطاقة',
+    energyToday: 'اليوم',
     homeStatus: 'المصدر',
     statusNominal: 'مستقر',
     statusLiveOffline: 'تعذر الوصول للموزع',
     statusMock: 'وضع محاكاة',
+    oneTapScenes: 'مشاهد سريعة',
+    turnOffRoom: 'إطفاء',
     on: 'تشغيل',
     off: 'إيقاف',
     offline: 'غير متصل',
@@ -271,20 +318,35 @@ export const STRINGS: Record<Language, {
     high: 'عالي',
     readOnlySensor: 'قراءات المستشعر للعرض فقط وتتحدث تلقائياً.',
     deviceDetails: 'التحكم بالجهاز',
-    selectDevicePrompt: 'اختر أي جهاز لعرض التحكم بالسطوع أو الحرارة أو استهلاك الطاقة.',
+    selectDevicePrompt: 'اختر أي جهاز أو كاميرا لعرض التحكم والسجل وحالة JSON.',
+    camerasTitle: 'الكاميرات',
+    liveTab: 'مباشر',
+    mediaTab: 'الوسائط',
+    layoutLabel: 'التخطيط',
+    scanNow: 'ابحث الآن',
+    scanning: 'جارٍ البحث…',
+    addCamera: 'إضافة كاميرا',
+    newCamerasFound: 'تم العثور على كاميرات جديدة',
+    noCamerasYet: 'لا كاميرات بعد',
+    photoBtn: 'صورة',
+    recordBtn: 'تسجيل',
+    stopBtn: 'إيقاف',
+    noMediaYet: 'لا توجد صور أو فيديوهات محفوظة بعد.',
     scenesTitle: 'المشاهد والأتمتة',
     scenesSubtitle: 'مشاهد جاهزة بلمسة واحدة وقواعد تشغيل تلقائي محلية.',
     runScene: 'تفعيل',
     automationTitle: 'قواعد الأتمتة',
     addRule: 'إضافة قاعدة',
     discoveryTitle: 'اكتشاف الأجهزة',
-    discoverySubtitle: 'ابحث عن أجهزة Wi-Fi و MQTT و Matter على الشبكة المحلية لإضافتها.',
+    discoverySubtitle: 'ابحث عن أجهزة Wi-Fi و MQTT و Shelly و Tasmota و ESPHome والكاميرات.',
     scanNetwork: 'فحص الشبكة',
-    scanning: 'جاري الفحص…',
     addDevice: 'إضافة الجهاز',
     added: 'تمت الإضافة',
-    noDiscovered: 'لا توجد أجهزة جديدة. اضغط فحص الشبكة لبدء البحث.',
     settingsTitle: 'الإعدادات',
+    backendTitle: 'نظام الخادم',
+    integrationsTitle: 'التكاملات المحلية',
+    integrationsSubtitle: 'التطبيق هو المحور — تحكم مباشر عبر MQTT و Shelly و Tasmota و ESPHome و ONVIF و V720.',
+    addIntegration: 'إضافة تكامل',
     hubConfigTitle: 'إعدادات الموزع و MQTT',
     brokerHost: 'عنوان الخادم / الموزع',
     mqttPort: 'منفذ MQTT',
@@ -323,7 +385,7 @@ export const STRINGS: Record<Language, {
     desktopView: 'سطح المكتب',
     mobileView: 'الهاتف',
     codeTitle: 'أكواد Kotlin Multiplatform',
-    codeSubtitle: 'ملفات المشروع الكاملة لأنظمة Android و iOS و Desktop JVM.',
+    codeSubtitle: 'لقطة المشروع الحقيقية لأنظمة Android و iOS و Desktop JVM و WasmJS.',
     copyFile: 'نسخ الملف',
     copied: 'تم النسخ',
     downloadFile: 'تحميل',
@@ -331,6 +393,7 @@ export const STRINGS: Record<Language, {
     liveRepoError: 'تعذر الاتصال بالموزع المباشر. تحقق من العنوان أو فعل وضع المحاكاة.',
     mockErrorInjected: 'خطأ محاكاة: انتهت مهلة استجابة الجهاز',
     allOff: 'إطفاء الكل',
-    allLightsOn: 'تشغيل الإضاءة',
+    logbookTitle: 'السجل',
+    historyLabel: 'السجل التاريخي',
   },
 };

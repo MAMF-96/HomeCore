@@ -1,12 +1,18 @@
-export type RoomId = 'all' | 'living_room' | 'bedroom' | 'kitchen';
+export type RoomId = 'all' | 'living_room' | 'bedroom' | 'kitchen' | 'other';
 
-export type DeviceType = 'switch' | 'light' | 'ac' | 'sensor';
+export type DeviceType = 'switch' | 'light' | 'ac' | 'sensor' | 'camera';
+
+export type CameraStreamKind = 'MJPEG' | 'SNAPSHOT' | 'RTSP' | 'HLS' | 'V720' | 'PV_NOVATEK';
+
+export type CameraAction = 'IR_ON' | 'IR_OFF' | 'FLIP_ON' | 'FLIP_OFF' | 'REBOOT';
+
+export type V720LiveMode = 'AUDIO_VIDEO' | 'VIDEO_ONLY' | 'AUDIO_ONLY';
 
 export type AcMode = 'cool' | 'heat' | 'fan' | 'auto';
 
 export type AcFanSpeed = 'low' | 'medium' | 'high' | 'auto';
 
-export type AppTab = 'home' | 'scenes' | 'devices' | 'settings' | 'code';
+export type AppTab = 'home' | 'cameras' | 'scenes' | 'devices' | 'settings' | 'code';
 
 export type Language = 'en' | 'ar';
 
@@ -16,9 +22,20 @@ export type ViewportMode = 'desktop' | 'mobile';
 
 export type LogDirection = 'OUT' | 'IN' | 'VOICE' | 'SYSTEM' | 'ERROR';
 
-export type ConnectionState = 'connected' | 'connecting' | 'disconnected' | 'error';
+export type BackendType = 'LOCAL_HUB' | 'HOME_ASSISTANT' | 'HOMECORE_HUB';
 
 export type AssistantId = 'alexa' | 'google' | 'siri' | 'webhook';
+
+export type IntegrationKind =
+  | 'MQTT'
+  | 'SHELLY'
+  | 'TASMOTA'
+  | 'ESPHOME'
+  | 'CAMERA'
+  | 'V720'
+  | 'PV_NOVATEK';
+
+export type IntegrationHealth = 'online' | 'connecting' | 'stopped' | 'failed';
 
 export interface SmartDevice {
   id: string;
@@ -28,7 +45,7 @@ export interface SmartDevice {
   type: DeviceType;
   isOnline: boolean;
   isOn: boolean;
-  protocol: 'MQTT' | 'Matter' | 'Wi-Fi' | 'Zigbee';
+  protocol: 'MQTT' | 'Matter' | 'Wi-Fi' | 'LAN' | 'Zigbee';
   ipAddress: string;
   firmware: string;
   // Switch / Plug
@@ -36,11 +53,11 @@ export interface SmartDevice {
   dailyKwh?: number;
   voltage?: number;
   // Light Bulb
-  brightness?: number; // 0 - 100
-  colorTemp?: number; // 2700 - 6500K
+  brightness?: number;
+  colorTemp?: number;
   rgbHex?: string;
   // Air Conditioner
-  targetTemp?: number; // 16 - 30
+  targetTemp?: number;
   ambientTemp?: number;
   acMode?: AcMode;
   fanSpeed?: AcFanSpeed;
@@ -48,6 +65,81 @@ export interface SmartDevice {
   temperature?: number;
   humidity?: number;
   batteryPercent?: number;
+  // Camera
+  streamKind?: CameraStreamKind;
+  previewImage?: string;
+  hasAudio?: boolean;
+  irLedOn?: boolean;
+  imageFlipped?: boolean;
+  statusLedOn?: boolean;
+  fillLightOn?: boolean;
+  motionAlertOn?: boolean;
+  motionGrade?: 1 | 2 | 3;
+  sdPresent?: boolean;
+  sdRecording?: boolean;
+  sdRecordMode?: 0 | 1 | 4;
+  qualityHd?: boolean;
+  speakerVolume?: number;
+  hasPtz?: boolean;
+  model?: string;
+  v720CameraId?: string;
+}
+
+export interface FoundCamera {
+  id: string;
+  kind: 'ONVIF' | 'MJPEG' | 'SNAPSHOT' | 'RTSP' | 'V720' | 'PV';
+  host: string;
+  port: number;
+  label: string;
+  detail: string;
+  previewImage?: string;
+}
+
+export interface MediaItem {
+  id: string;
+  cameraId: string;
+  cameraName: string;
+  name: string;
+  isVideo: boolean;
+  sizeBytes: number;
+  modifiedMs: number;
+  previewImage?: string;
+}
+
+export interface HistorySample {
+  millis: number;
+  value: number;
+}
+
+export type LogbookEventType =
+  | 'TURNED_ON'
+  | 'TURNED_OFF'
+  | 'SETPOINT'
+  | 'MODE'
+  | 'BRIGHTNESS'
+  | 'CAMERA_ACTION'
+  | 'ADDED';
+
+export interface LogbookEntry {
+  id: string;
+  millis: number;
+  deviceId: string;
+  name: string;
+  nameAr: string;
+  event: LogbookEventType;
+  detail?: string;
+}
+
+export interface LocalIntegration {
+  id: string;
+  kind: IntegrationKind;
+  name: string;
+  host: string;
+  port: number;
+  enabled: boolean;
+  health: IntegrationHealth;
+  deviceCount: number;
+  errorMsg?: string;
 }
 
 export interface SmartScene {
@@ -83,7 +175,7 @@ export interface DiscoverableDevice {
   nameAr: string;
   type: DeviceType;
   room: Exclude<RoomId, 'all'>;
-  protocol: 'MQTT' | 'Matter' | 'Wi-Fi';
+  protocol: 'MQTT' | 'Matter' | 'Wi-Fi' | 'LAN';
   ipAddress: string;
   signalDbm: number;
   firmware: string;
@@ -101,6 +193,7 @@ export interface VoiceIntegration {
 }
 
 export interface HubConfig {
+  backend: BackendType;
   brokerHost: string;
   mqttPort: number;
   httpPort: number;
@@ -114,7 +207,7 @@ export interface DebugLogEntry {
   timestamp: string;
   source: 'MOCK' | 'LIVE';
   direction: LogDirection;
-  channel: 'Device' | 'Alexa' | 'Google' | 'Siri' | 'Webhook' | 'Hub';
+  channel: 'Device' | 'Camera' | 'Alexa' | 'Google' | 'Siri' | 'Webhook' | 'Hub';
   summary: string;
   payload?: string;
   latencyMs?: number;
@@ -129,6 +222,7 @@ export interface PreferencesState {
   theme: ThemeMode;
   hubConfig: HubConfig;
   bannerDismissed: boolean;
+  cameraColumns: 1 | 2 | 3;
 }
 
 export interface KmpFileEntry {
