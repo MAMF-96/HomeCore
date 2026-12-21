@@ -106,7 +106,26 @@ class ServiceRegistry(
         }
     }
 
+    /** `domain.service` → the one non-admin user who may still call it (null: admins only). Enforced by the server's API layer ([mayCall]). */
+    private val restricted = MutableStateFlow<Map<String, String?>>(emptyMap())
+
+    /** Marks `domain.service` as admin-only for API callers; [exceptUserId] may call it too (their own phone). Automations are not affected. */
+    fun restrictToAdmins(domain: String, service: String, exceptUserId: String? = null) {
+        restricted.update { it + ("$domain.$service" to exceptUserId) }
+    }
+
+    /** Whether an API caller ([isAdmin] / [userId]) may call `domain.service`. */
+    fun mayCall(domain: String, service: String, isAdmin: Boolean, userId: String?): Boolean {
+        if (isAdmin) return true
+        val key = "$domain.$service"
+        val map = restricted.value
+        if (key !in map) return true
+        val owner = map[key]
+        return owner != null && owner == userId
+    }
+
     fun unregister(domain: String, service: String) {
+        restricted.update { it - "$domain.$service" }
         handlers.update { it - "$domain.$service" }
         _services.update { m ->
             val left = (m[domain] ?: emptySet()) - service

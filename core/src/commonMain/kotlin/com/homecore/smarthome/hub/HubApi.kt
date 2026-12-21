@@ -57,6 +57,16 @@ interface HubApi {
     /** Whether the hub can be used right now; screens reload their data when it turns true again. Always true locally. */
     val connected: Flow<Boolean> get() = kotlinx.coroutines.flow.flowOf(true)
 
+    /**
+     * A raw hub command by its WebSocket type (`config/area_registry/update`, `backup/list`, `logbook/get_events`, …).
+     * The embedded hub implements the registry, zone and person commands; the others need a HomeCore server and fail
+     * with a [com.homecore.smarthome.model.CommandFailedException] saying so.
+     */
+    suspend fun command(type: String, body: JsonObject = JsonObject(emptyMap())): JsonElement
+
+    /** A subscribing server command (`logbook/subscribe`, ...): the pushed events. Empty on a hub that has no server. */
+    fun subscribe(type: String, body: JsonObject = JsonObject(emptyMap())): Flow<JsonObject> = kotlinx.coroutines.flow.emptyFlow()
+
     // ---------------------------------------------------------------- core
     suspend fun services(): Map<String, Set<String>>
     suspend fun callService(domain: String, service: String, data: JsonObject = JsonObject(emptyMap()), returnResponse: Boolean = false): JsonElement?

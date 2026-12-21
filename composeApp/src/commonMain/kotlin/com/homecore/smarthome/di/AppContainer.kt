@@ -3,6 +3,8 @@ package com.homecore.smarthome.di
 import com.homecore.smarthome.debug.DebugLogger
 import com.homecore.smarthome.platform.PlatformServices
 import com.homecore.smarthome.platform.httpEngineFactory
+import io.ktor.client.request.get
+import io.ktor.http.isSuccess
 import com.homecore.smarthome.history.HistoryRecorder
 import com.homecore.smarthome.model.BackendType
 import com.homecore.smarthome.repository.DynamicSmartHomeRepository
@@ -21,6 +23,9 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.debounce
+import kotlinx.coroutines.flow.emitAll
+import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
@@ -62,6 +67,50 @@ class AppContainer(
     /** Finds cameras on the current Wi-Fi (Local Hub only; never runs in the browser) and offers them on Home. */
     val cameraDiscoveryStore = com.homecore.smarthome.discovery.CameraDiscoveryStore(preferences)
     val systemNotifier = com.homecore.smarthome.platform.createSystemNotifier()
+
+    /** Phase 4: the addresses the app can reach its server at, and the logic that switches between them. */
+    val endpointStore = com.homecore.smarthome.system.EndpointStore(preferences.asKeyValueStore())
+    /** Who this app's server is (set when pairing, or on the first connect with a token); address switching verifies against it. */
+    val serverIdentityStore = com.homecore.smarthome.system.ServerIdentityStore(preferences.asKeyValueStore())
+    private val serverIdentityClient = com.homecore.smarthome.system.ServerIdentityClient(lanHttpClient)
+
+    /**
+     * Makes sure an identity is known: enrolls with the address in use (the one the user configured and already sends the
+     * token to) when there is none, and again when that address answers as a different server than the stored identity
+     * (the user pointed the app at another server). Never contacts any other address with the token.
+     */
+    private suspend fun ensureServerIdentity() {
+        val cfg = preferences.hubConfig.value
+        if (cfg.backend != BackendType.HOMECORE_SERVER || cfg.apiToken.isEmpty()) return
+        val here = com.homecore.smarthome.system.ServerEndpoint(cfg.host, cfg.httpPort, cfg.useTls)
+        val known = serverIdentityStore.load()
+        val needsEnrollment = known == null || serverIdentityClient.check(here.baseUrl, known) == com.homecore.smarthome.system.IdentityCheck.WRONG_SERVER
+        if (needsEnrollment) serverIdentityClient.enroll(here.baseUrl, cfg.apiToken)?.let { serverIdentityStore.save(it) }
+    }
+
+    /** True only for an address that proves, by challenge-response, that it is the server this app is paired with. */
+    suspend fun verifyServerIdentity(e: com.homecore.smarthome.system.ServerEndpoint): Boolean =
+        kotlinx.coroutines.withTimeoutOrNull(2_500) {
+            val identity = serverIdentityStore.load() ?: return@withTimeoutOrNull false
+            serverIdentityClient.check(e.baseUrl, identity) == com.homecore.smarthome.system.IdentityCheck.VERIFIED
+        } ?: false
+
+    suspend fun endpointManagerProbe(e: com.homecore.smarthome.system.ServerEndpoint): Boolean {
+        runCatching { kotlinx.coroutines.withTimeoutOrNull(4_000) { ensureServerIdentity() } }
+        return verifyServerIdentity(e)
+    }
+    val endpointManager = com.homecore.smarthome.system.EndpointManager(preferences, endpointStore, ::endpointManagerProbe)
+
+    /** OpenStreetMap tiles for the map card (plain client: never carries the hub token). */
+    val tiles = com.homecore.smarthome.ui.system.TileSource(lanHttpClient)
+
+    /** This app as a mobile companion of a HomeCore server: push notifications over the WebSocket. */
+    val mobileCompanion = com.homecore.smarthome.ui.system.MobileCompanion(
+        appScope, preferences, systemNotifier, { notifications.tryEmit(it) },
+        { when (platform.kind) { com.homecore.smarthome.platform.PlatformKind.ANDROID -> "Android"; com.homecore.smarthome.platform.PlatformKind.IOS -> "iPhone"; com.homecore.smarthome.platform.PlatformKind.WEB -> "Web"; else -> "Desktop" } + " app" },
+    )
+
+
     private val integrationConfigs = localHubRepository.integrations
         .map { list -> list.map { it.config } }
         .stateIn(appScope, SharingStarted.Eagerly, emptyList())
@@ -161,6 +210,25 @@ class AppContainer(
         }
         workspace.start()
         return workspace.api
+    }
+
+    private var systemStarted = false
+
+    /** Starts the Phase 4 background parts once: switching between the server's addresses, and the push companion. */
+    fun startSystemServices() {
+        if (systemStarted) return
+        systemStarted = true
+        val triggers = kotlinx.coroutines.flow.flow {
+            emit(Unit)
+            emitAll(
+                kotlinx.coroutines.flow.merge(
+                    com.homecore.smarthome.platform.networkChanges().distinctUntilChanged().map { },
+                    serverRepository.connectionState.filter { it is com.homecore.smarthome.model.ConnectionState.Error }.map { }.debounce(10_000),
+                ),
+            )
+        }
+        endpointManager.start(appScope, triggers)
+        mobileCompanion.start(hub)
     }
 
     val hub: kotlinx.coroutines.flow.StateFlow<com.homecore.smarthome.hub.HubApi> by lazy {

@@ -59,6 +59,17 @@ fun Routing.healthRoutes(ctx: ServerContext) {
  */
 fun Routing.restApi(ctx: ServerContext) {
     route("/api") {
+        // A backup download is authorised by the one-time token an admin asked for over the WebSocket (60 s, single use).
+        get("/backup/download/{token}") {
+            val file = ctx.backups?.redeemDownloadToken(call.parameters["token"].orEmpty())
+            if (file == null) {
+                call.respondJson(HttpStatusCode.NotFound, buildJsonObject { put("message", "Unknown or expired download token") })
+            } else {
+                call.response.headers.append(HttpHeaders.ContentDisposition, io.ktor.http.ContentDisposition.Attachment.withParameter(io.ktor.http.ContentDisposition.Parameters.FileName, file.fileName.toString()).toString())
+                call.response.headers.append(HttpHeaders.CacheControl, "no-store")
+                call.respond(io.ktor.server.http.content.LocalFileContent(file.toFile(), ContentType.Application.OctetStream))
+            }
+        }
         authenticate(BEARER_PROVIDER) {
             restRoutes(ctx)
         }
@@ -71,7 +82,8 @@ private fun Route.restRoutes(ctx: ServerContext) {
     }
 
     get("/states") {
-        call.respondJson(HttpStatusCode.OK, JsonArray(ctx.states().map { it.toHaJson() }))
+        val me = call.principal<Principal>()!!
+        call.respondJson(HttpStatusCode.OK, JsonArray(ctx.statesFor(me).map { it.toHaJson() }))
     }
 
     get("/states/{entity_id}") {
@@ -79,7 +91,7 @@ private fun Route.restRoutes(ctx: ServerContext) {
         if (state == null) {
             call.respondJson(HttpStatusCode.NotFound, buildJsonObject { put("message", "Entity not found.") })
         } else {
-            call.respondJson(HttpStatusCode.OK, state.toHaJson())
+            call.respondJson(HttpStatusCode.OK, ctx.visibleState(call.principal<Principal>()!!, state).toHaJson())
         }
     }
 
@@ -96,10 +108,15 @@ private fun Route.restRoutes(ctx: ServerContext) {
             call.respondJson(HttpStatusCode.BadRequest, buildJsonObject { put("message", "Body must be a JSON object.") })
             return@post
         }
-        ctx.callService(domain, service, body, ServiceTarget(), Context()).fold(
+        val me = call.principal<Principal>()!!
+        if (!ctx.mayCallService(me, domain, service)) {
+            call.respondJson(HttpStatusCode.Forbidden, buildJsonObject { put("message", "Admin access required for this service.") })
+            return@post
+        }
+        ctx.callService(domain, service, body, ServiceTarget(), Context(userId = me.userId)).fold(
             onSuccess = {
                 // Like HA: answer with the states the call addressed.
-                call.respondJson(HttpStatusCode.OK, JsonArray(ctx.resolveTargets(domain, body).map { it.toHaJson() }))
+                call.respondJson(HttpStatusCode.OK, JsonArray(ctx.resolveTargets(domain, body).map { ctx.visibleState(call.principal<Principal>()!!, it).toHaJson() }))
             },
             onFailure = { e ->
                 val status = if (e is ServiceNotFoundException) HttpStatusCode.NotFound else HttpStatusCode.BadRequest
@@ -111,6 +128,16 @@ private fun Route.restRoutes(ctx: ServerContext) {
 
     get("/config") {
         call.respondJson(HttpStatusCode.OK, configJson(ctx))
+    }
+
+    // Gives the calling app what it needs to verify this server later (see ServerIdentity). Needs a valid token.
+    post("/identity/enroll") {
+        val keyId = ctx.identity.newKeyId()
+        call.respondJson(HttpStatusCode.OK, buildJsonObject {
+            put("instance_id", ctx.identity.instanceId)
+            put("key_id", keyId)
+            put("secret", ctx.identity.secretFor(keyId))
+        })
     }
 
     automationConfigRoutes(ctx)
@@ -155,6 +182,7 @@ private suspend fun io.ktor.server.routing.RoutingContext.historyPeriod(ctx: Ser
     if (ids != null && ids.size > HistoryLimits.MAX_ENTITY_IDS) return bad("At most ${HistoryLimits.MAX_ENTITY_IDS} entities per request")
     if (ids != null && ids.any { !StateMachine.isValidEntityId(it) }) return bad("Invalid filter_entity_id")
     val params = call.request.queryParameters
+    val me = call.principal<Principal>()!!
     val rows = try {
         recorder.statesDuring(
             start, HistoryLimits.clampEnd(start, end), ids,
@@ -164,7 +192,7 @@ private suspend fun io.ktor.server.routing.RoutingContext.historyPeriod(ctx: Ser
     } catch (e: HistoryTooLargeException) {
         return bad(e.message ?: "History is too large")
     }
-    call.respondJson(HttpStatusCode.OK, CompressedStates.restHistory(rows, params.contains("minimal_response"), params.contains("no_attributes")))
+    call.respondJson(HttpStatusCode.OK, CompressedStates.restHistory(rows.filterKeys { ctx.canSeeEntity(me, it) }, params.contains("minimal_response"), params.contains("no_attributes")))
 }
 
 /** ISO-8601 instant; a `+` offset that arrived as a space (unencoded query) is accepted too. */

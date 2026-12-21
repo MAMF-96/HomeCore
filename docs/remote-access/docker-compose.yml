@@ -1,0 +1,53 @@
+# HomeCore behind Caddy with automatic Let's Encrypt certificates.
+# 1. Point a DNS record (e.g. home.example.com) at this machine; open ports 80 and 443.
+# 2. Set HOMECORE_DOMAIN and ACME_EMAIL in a .env file next to this file.
+# 3. docker compose up -d
+#
+# Why the fixed addresses: HomeCore believes X-Forwarded-For only from listed proxies (HOMECORE_TRUSTED_PROXIES), and
+# rate limits, local-only webhooks and logs use the client address from it. Without a user-defined network the proxy's
+# address changes on every start, so it could not be listed (and then every client would look like the proxy). Here the
+# proxy network is 172.30.0.0/24, Caddy is always 172.30.0.2 and only Caddy can reach HomeCore (no published port).
+services:
+  homecore:
+    image: homecore-server:latest
+    restart: unless-stopped        # required: a restore stops the process (exit code 3) and relies on this to start it again
+    volumes:
+      - homecore-data:/data
+    environment:
+      HOMECORE_DATA: /data
+      # Only Caddy (its fixed address below) may set X-Forwarded-For. A CIDR range (172.30.0.0/24) works as well.
+      HOMECORE_TRUSTED_PROXIES: 172.30.0.2
+      HOMECORE_PUBLIC_HOST: ${HOMECORE_DOMAIN:?set HOMECORE_DOMAIN}
+    expose:
+      - "8123"
+    networks:
+      proxy:
+        ipv4_address: 172.30.0.10
+  caddy:
+    image: caddy:2
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      HOMECORE_DOMAIN: ${HOMECORE_DOMAIN:?set HOMECORE_DOMAIN}
+      ACME_EMAIL: ${ACME_EMAIL:?set ACME_EMAIL}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    depends_on:
+      - homecore
+    networks:
+      proxy:
+        ipv4_address: 172.30.0.2
+networks:
+  proxy:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 172.30.0.0/24
+volumes:
+  homecore-data:
+  caddy-data:
+  caddy-config:

@@ -86,6 +86,11 @@ sealed interface TriggerConfig {
         override val platform = "calendar"
     }
 
+    /** Fires when a tracker (device_tracker / person) enters or leaves a `zone.*` entity (HA `zone` trigger). */
+    data class Zone(override val raw: JsonObject, override val id: String?, val entityIds: List<String>, val zone: String, val event: String) : TriggerConfig {
+        override val platform = "zone"
+    }
+
     data class Webhook(override val raw: JsonObject, override val id: String?, val webhookId: String, val allowedMethods: Set<String>, val localOnly: Boolean) : TriggerConfig {
         override val platform = "webhook"
     }
@@ -106,6 +111,8 @@ sealed interface ConditionConfig {
     data class Or(override val raw: JsonElement, val conditions: List<ConditionConfig>) : ConditionConfig
     data class Not(override val raw: JsonElement, val conditions: List<ConditionConfig>) : ConditionConfig
     data class Trigger(override val raw: JsonObject, val ids: List<String>) : ConditionConfig
+    /** True when every tracker is inside the `zone.*` entity [zone]. */
+    data class Zone(override val raw: JsonObject, val entityIds: List<String>, val zone: String) : ConditionConfig
 }
 
 // ---------------------------------------------------------------------------------------------- actions
@@ -231,6 +238,11 @@ object ConfigParser {
                 strings(o["allowed_methods"]).map { it.uppercase() }.toSet().ifEmpty { setOf("POST", "PUT") },
                 o.bool("local_only") ?: true,
             )
+            "zone" -> TriggerConfig.Zone(
+                o, id, entityIds(o, required = true),
+                o.str("zone")?.takeIf { ENTITY_ID.matches(it) && it.startsWith("zone.") } ?: throw ConfigException("zone trigger needs zone: zone.<id>"),
+                o.str("event")?.takeIf { it == "enter" || it == "leave" } ?: throw ConfigException("zone trigger needs event enter|leave"),
+            )
             "calendar" -> TriggerConfig.Calendar(
                 o, id, entityIds(o, required = true),
                 o.str("event")?.takeIf { it == "start" || it == "end" } ?: if (o["event"] == null) "start" else throw ConfigException("calendar trigger needs event start|end"),
@@ -305,6 +317,10 @@ object ConfigParser {
                 .also { if (it.after == null && it.before == null) throw ConfigException("sun condition needs after or before") }
             "template" -> ConditionConfig.Template(o, o.str("value_template") ?: throw ConfigException("template condition needs value_template"))
             "and", "or", "not" -> group(kind, o, o["conditions"], depth)
+            "zone" -> ConditionConfig.Zone(
+                o, entityIds(o, true),
+                o.str("zone")?.takeIf { ENTITY_ID.matches(it) && it.startsWith("zone.") } ?: throw ConfigException("zone condition needs zone: zone.<id>"),
+            )
             "trigger" -> ConditionConfig.Trigger(o, strings(o["id"]).ifEmpty { throw ConfigException("trigger condition needs id") })
             "device" -> {
                 val entity = o.str("entity_id") ?: throw ConfigException("device condition needs entity_id")

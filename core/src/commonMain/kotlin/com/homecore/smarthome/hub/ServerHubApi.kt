@@ -28,6 +28,10 @@ class ServerHubApi(private val repo: ServerSmartHomeRepository) : HubApi {
     /** The admin answer of one session ([ServerSmartHomeRepository.sessionEpoch]); only successful answers are kept. */
     private var admin: Pair<Long, Boolean>? = null
 
+    override suspend fun command(type: String, body: JsonObject): JsonElement = repo.command(type, body)
+
+    override fun subscribe(type: String, body: JsonObject): kotlinx.coroutines.flow.Flow<JsonObject> = repo.subscribe(type, body)
+
     private suspend fun cmd(type: String, body: JsonObject = JsonObject(emptyMap())): JsonElement = repo.command(type, body)
     private fun obj(vararg p: Pair<String, JsonElement?>) = JsonObject(p.filter { it.second != null }.associate { it.first to it.second!! })
     private fun s(v: String?) = v?.let(::JsonPrimitive)

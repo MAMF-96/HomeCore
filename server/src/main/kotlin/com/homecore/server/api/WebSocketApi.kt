@@ -180,14 +180,14 @@ private suspend fun DefaultWebSocketServerSession.handleCommand(
     try {
         when (type) {
             "ping" -> reply(WsMessages.pong(id))
-            "get_states" -> reply(WsMessages.result(id, JsonArray(ctx.states().map { it.toHaJson() })))
+            "get_states" -> reply(WsMessages.result(id, JsonArray(ctx.statesFor(principal).map { it.toHaJson() })))
             "get_services" -> reply(WsMessages.result(id, servicesJson(ctx.entities.services.services.value)))
             "get_config" -> reply(WsMessages.result(id, configJson(ctx)))
-            "call_service" -> callServiceAsync(ctx, id, message, calls)
+            "call_service" -> callServiceAsync(ctx, principal, id, message, calls)
             "subscribe_events" -> subscribe(ctx, principal, id, message, subscriptions)
             "unsubscribe_events" -> unsubscribe(id, message, subscriptions)
-            "subscribe_entities" -> subscribeEntities(ctx, id, message, subscriptions)
-            else -> if (!handleExtendedCommand(ctx, principal, id, type.orEmpty(), message)) reply(WsMessages.error(id, "unknown_command", "Unknown command ${type.orEmpty().take(64)}"))
+            "subscribe_entities" -> subscribeEntities(ctx, principal, id, message, subscriptions)
+            else -> if (!handleSystemCommand(ctx, principal, id, type.orEmpty(), message, subscriptions) && !handleExtendedCommand(ctx, principal, id, type.orEmpty(), message)) reply(WsMessages.error(id, "unknown_command", "Unknown command ${type.orEmpty().take(64)}"))
         }
     } catch (e: CancellationException) {
         throw e
@@ -205,6 +205,7 @@ private suspend fun DefaultWebSocketServerSession.handleCommand(
  */
 private suspend fun DefaultWebSocketServerSession.subscribeEntities(
     ctx: ServerContext,
+    principal: Principal,
     id: Long,
     message: JsonObject,
     subscriptions: ConcurrentHashMap<Long, Job>,
@@ -225,7 +226,7 @@ private suspend fun DefaultWebSocketServerSession.subscribeEntities(
     val job = launch(start = CoroutineStart.LAZY) {
         var sent: Map<String, EntityState>? = null
         ctx.entities.states.states.collect { all ->
-            val current = if (filter == null) all else all.filterKeys { it in filter }
+            val current = (if (filter == null) all else all.filterKeys { it in filter }).mapValues { (_, st) -> ctx.visibleState(principal, st) }
             val previous = sent
             val event = if (previous == null) {
                 buildJsonObject { put("a", JsonObject(current.mapValues { CompressedStates.full(it.value) })) }
@@ -268,6 +269,7 @@ internal fun entityDiffEvent(previous: Map<String, EntityState>, current: Map<St
 /** Runs `call_service` off the read loop (slow integrations must not block ping or other commands); at most 8 at once. */
 private suspend fun DefaultWebSocketServerSession.callServiceAsync(
     ctx: ServerContext,
+    principal: Principal,
     id: Long,
     message: JsonObject,
     calls: Semaphore,
@@ -278,7 +280,7 @@ private suspend fun DefaultWebSocketServerSession.callServiceAsync(
     }
     launch {
         try {
-            callService(ctx, id, message)
+            callService(ctx, principal, id, message)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -290,7 +292,7 @@ private suspend fun DefaultWebSocketServerSession.callServiceAsync(
     }
 }
 
-private suspend fun DefaultWebSocketServerSession.callService(ctx: ServerContext, id: Long, message: JsonObject) {
+private suspend fun DefaultWebSocketServerSession.callService(ctx: ServerContext, principal: Principal, id: Long, message: JsonObject) {
     val domain = message.string("domain")
     val service = message.string("service")
     if (domain.isNullOrBlank() || service.isNullOrBlank()) {
@@ -305,7 +307,11 @@ private suspend fun DefaultWebSocketServerSession.callService(ctx: ServerContext
         reply(WsMessages.error(id, "invalid_format", "target must be an object"))
         return
     }
-    val context = Context()
+    if (!ctx.mayCallService(principal, domain, service)) {
+        reply(WsMessages.error(id, "unauthorized", "Admin access required for this service"))
+        return
+    }
+    val context = Context(userId = principal.userId)
     val wantsResponse = (message["return_response"] as? JsonPrimitive)?.booleanOrNull == true
     ctx.callServiceWithResponse(domain, service, data, ServiceTarget.fromData(targetObject), context).fold(
         onSuccess = { response ->
@@ -347,11 +353,56 @@ private suspend fun DefaultWebSocketServerSession.subscribe(
     val job = launch(start = CoroutineStart.UNDISPATCHED) {
         ctx.entities.bus.events.collect { event ->
             val allowed = principal.isAdmin || event.type in NON_ADMIN_EVENT_TYPES
-            if (allowed && (eventType == null || event.type == eventType)) reply(WsMessages.event(id, event))
+            if (allowed && (eventType == null || event.type == eventType)) {
+                val shown = when {
+                    principal.isAdmin -> event
+                    event.type == com.homecore.smarthome.entity.EventTypes.STATE_CHANGED -> sanitizeStateEvent(ctx, principal, event)
+                    event.type == com.homecore.smarthome.entity.EventTypes.AUTOMATION_TRIGGERED -> redactAutomationEvent(ctx, principal, event)
+                    else -> event
+                }
+                if (shown != null) reply(WsMessages.event(id, shown))
+            }
         }
     }
     subscriptions.put(id, job)?.cancel()
     reply(WsMessages.result(id))
+}
+
+/** An `automation_triggered` event without its `source` (what fired it) when that names an entity the reader may not see; also no context user. */
+internal fun redactAutomationEvent(ctx: ServerContext, principal: Principal, event: com.homecore.smarthome.entity.Event): com.homecore.smarthome.entity.Event {
+    val source = (event.data["source"] as? JsonPrimitive)?.takeIf { it.isString }?.content
+    val hidden = com.homecore.server.recorder.Logbook.mentionsHidden(source) { ctx.canSeeEntity(principal, it) }
+    return event.copy(
+        context = event.context.copy(userId = null),
+        data = if (hidden) JsonObject(event.data + ("source" to JsonNull)) else event.data,
+    )
+}
+
+/**
+ * A `state_changed` event as [principal] may see it: location entities of other people (and zones) are coarsened, the
+ * event time is rounded, and an event that changes nothing the reader may see (a hidden person moving around) is dropped.
+ */
+private fun sanitizeStateEvent(ctx: ServerContext, principal: Principal, event: com.homecore.smarthome.entity.Event): com.homecore.smarthome.entity.Event? {
+    val entityId = (event.data["entity_id"] as? JsonPrimitive)?.content ?: return event
+    if (ctx.canSeeEntity(principal, entityId)) return event
+    fun clean(key: String): EntityState? {
+        val raw = event.data[key] as? JsonObject ?: return null
+        val st = runCatching { HomeCoreJson.decodeFromJsonElement(EntityState.serializer(), raw) }.getOrNull() ?: return null
+        return ctx.visibleState(principal, st)
+    }
+    val old = clean("old_state")
+    val new = clean("new_state")
+    if (old != null && new != null && old.state == new.state && old.attributes == new.attributes) return null
+    fun json(st: EntityState?): JsonElement = st?.let { HomeCoreJson.encodeToJsonElement(EntityState.serializer(), it) } ?: JsonNull
+    return event.copy(
+        timeFired = com.homecore.server.roundTime(event.timeFired),
+        context = event.context.copy(userId = null, parentId = null),
+        data = buildJsonObject {
+            put("entity_id", entityId)
+            put("old_state", json(old))
+            put("new_state", json(new))
+        },
+    )
 }
 
 private suspend fun DefaultWebSocketServerSession.unsubscribe(

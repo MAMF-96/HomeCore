@@ -123,6 +123,13 @@ Status: ✅ engine in `:core` (`automation/`, `template/`, `yaml/`), running in 
 - **M4.6** Developer tools, registries UI, repairs, system health.
 - **M4.7** Update entities + self-update.
 - **M4.8** Remote access relay + docs.
+- **Status (Phase 4 implemented, see `docs/SERVER.md`)**: backup/restore (zip, optional AES-256-GCM, schedule, staged
+  restore), presence (person, device_tracker, zones, zone trigger/condition, map card), notifications (persistent,
+  mobile push over the app WebSocket, SMTP STARTTLS, webhook/ntfy/telegram, actionable), logbook, statistics + energy,
+  registries UI, system health/repairs/update info, multi-URL endpoints, Caddy example and WireGuard generator.
+  Deviations: archives are zip (not tar.gz); no FCM/APNs (push only while the app is connected); restart relies on the
+  supervisor (Docker/systemd restart policy); update entity informs only (no self-update); no built-in relay, no QR
+  encoder for WireGuard; no per-platform location source or SSID source yet; map tiles cached in memory only.
 
 ### Phase 5: voice, media, security, entities, store
 - **M5.1** Domains cover, valve, fan, vacuum, lawn_mower, button, number, select, text, lock, siren, alarm_control_panel, event (+ MQTT discovery mappings).

@@ -185,6 +185,47 @@ class AuthService(
         }
     }
 
+    /**
+     * After a restore: every refresh token, long-lived token and owner token that came with the restored data is revoked, so
+     * a token that existed when the backup was taken (and may since have leaked or been revoked) does not come back to life.
+     * Users and their passwords stay: the owner signs in with the password. Returns how many tokens were revoked.
+     */
+    @Synchronized
+    fun invalidateAllTokens(): Int {
+        val revoked = HashSet<String>()
+        document.refreshTokens.mapTo(revoked) { it.sha256 }
+        revoked += accessTokens.keys
+        val count = document.refreshTokens.size
+        persist(document.copy(refreshTokens = emptyList()))
+        accessTokens.clear()
+        val legacy = legacyTokens.clear()
+        revoked += legacy
+        notifyRevoked(revoked)
+        return count + legacy.size
+    }
+
+    /**
+     * What differs between the users of [previousDocument] (the `server.auth.json` text from before a restore; null when there
+     * was none) and the current ones: added, removed, role changed, enabled/disabled, password changed. For the admin's repair issue.
+     */
+    @Synchronized
+    fun describeUserChanges(previousDocument: String?): List<String> {
+        val before = previousDocument?.let { runCatching { json.decodeFromString(AuthDocument.serializer(), it).users }.getOrNull() }.orEmpty().associateBy { it.id }
+        val now = document.users.associateBy { it.id }
+        val out = ArrayList<String>()
+        for ((id, u) in now) {
+            val old = before[id]
+            when {
+                old == null -> out += "${u.username}: added as ${u.role.wire}"
+                old.role != u.role -> out += "${u.username}: role ${old.role.wire} -> ${u.role.wire}"
+                old.active != u.active -> out += "${u.username}: ${if (u.active) "enabled" else "disabled"}"
+                old.passwordHash != u.passwordHash -> out += "${u.username}: password changed"
+            }
+        }
+        before.filterKeys { it !in now }.values.forEach { out += "${it.username}: removed" }
+        return out
+    }
+
     // ------------------------------------------------------------------ grants
 
     /**

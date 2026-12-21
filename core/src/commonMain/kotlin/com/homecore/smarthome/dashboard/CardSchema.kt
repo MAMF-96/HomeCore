@@ -142,6 +142,20 @@ object CardSchemas {
             f("entities", FieldKind.ENTITIES), f("title", FieldKind.STRING),
             f("default_zoom", FieldKind.NUMBER, min = 0.0, max = 20.0), f("hours_to_show", FieldKind.NUMBER, min = 0.0),
         ) + common, 12, setOf("device_tracker", "person", "zone")),
+        CardType("logbook", "data", listOf(
+            f("entities", FieldKind.ENTITIES), f("title", FieldKind.STRING),
+            f("hours_to_show", FieldKind.NUMBER, min = 1.0, max = 744.0, default = JsonPrimitive(24)),
+        ) + common, 12),
+        CardType("statistics-graph", "data", listOf(
+            f("entities", FieldKind.ENTITIES, required = true), f("title", FieldKind.STRING),
+            f("period", FieldKind.SELECT, options = listOf("5minute", "hour", "day", "week", "month"), default = JsonPrimitive("hour")),
+            f("days_to_show", FieldKind.NUMBER, min = 1.0, max = 400.0, default = JsonPrimitive(7)),
+            f("chart_type", FieldKind.SELECT, options = listOf("line", "bar")),
+        ) + common, 12, setOf("sensor")),
+        CardType("energy-summary", "data", listOf(
+            f("title", FieldKind.STRING),
+            f("period", FieldKind.SELECT, options = listOf("day", "week", "month"), default = JsonPrimitive("day")),
+        ) + common, 12),
         CardType("heading", "other", listOf(
             f("heading", FieldKind.STRING, required = true), f("icon", FieldKind.ICON),
             f("heading_style", FieldKind.SELECT, options = listOf("title", "subtitle")),

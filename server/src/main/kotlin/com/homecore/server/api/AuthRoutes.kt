@@ -106,6 +106,20 @@ fun Routing.authRoutes(ctx: ServerContext) {
         call.respondJson(HttpStatusCode.OK, JsonObject(emptyMap()))
     }
 
+    // Identity proof for the app's endpoint switching: the answer is an HMAC under the per-installation secret, so only a
+    // server that holds the master key (and knows the key id) can give it. Unauthenticated, rate limited, no token involved.
+    post("/api/identity/challenge") {
+        if (!ctx.loginLimiter.tryAcquire(call.clientKey(ctx))) return@post call.tooManyRequests()
+        val body = call.jsonBody() ?: return@post call.respondJson(HttpStatusCode.BadRequest, message("Body must be a JSON object."))
+        val nonce = body.str("nonce")?.takeIf { com.homecore.server.auth.ServerIdentity.NONCE.matches(it) }
+        val keyId = body.str("key_id")?.takeIf { com.homecore.server.auth.ServerIdentity.KEY_ID.matches(it) }
+        if (nonce == null || keyId == null) return@post call.respondJson(HttpStatusCode.BadRequest, message("nonce and key_id are required"))
+        call.respondJson(HttpStatusCode.OK, buildJsonObject {
+            put("instance_id", ctx.identity.instanceId)
+            put("signature", ctx.identity.respond(keyId, nonce))
+        })
+    }
+
     post("/api/pairing/claim") {
         // Per address every attempt counts; globally only failed claims do, so a successful pairing never locks others out.
         if (!ctx.pairingLimiter.tryAcquire(call.clientKey(ctx)) || !ctx.pairingGlobalLimiter.allows(GLOBAL_PAIRING_KEY)) {
@@ -129,6 +143,10 @@ fun Routing.authRoutes(ctx: ServerContext) {
                 put("token_type", "Bearer")
                 put("location_name", ctx.locationName)
                 put("version", ctx.version)
+                val keyId = ctx.identity.newKeyId()
+                put("instance_id", ctx.identity.instanceId)
+                put("identity_key_id", keyId)
+                put("identity_secret", ctx.identity.secretFor(keyId))
             })
         } catch (e: AuthException) {
             ctx.pairingGlobalLimiter.hit(GLOBAL_PAIRING_KEY)

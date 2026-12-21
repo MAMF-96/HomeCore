@@ -1,6 +1,7 @@
 package com.homecore.smarthome.automation
 
 import com.homecore.smarthome.automation.helpers.HelperManager
+import com.homecore.smarthome.entity.EntityState
 import com.homecore.smarthome.entity.EntityRuntime
 import com.homecore.smarthome.entity.ServiceTarget
 import com.homecore.smarthome.storage.KeyValueStore
@@ -17,6 +18,10 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.put
+import com.homecore.smarthome.notify.NotificationCenter
+import com.homecore.smarthome.presence.PresenceSystem
+import com.homecore.smarthome.system.DisabledEntityGuard
+import com.homecore.smarthome.system.SystemApi
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
@@ -47,6 +52,14 @@ class AutomationSystem(
     val helpers = HelperManager(env, docs)
     val webhooks: WebhookRegistry get() = env.webhooks
 
+    /** Zones, persons and device trackers (`zone.*`, `person.*`, `device_tracker.*`). */
+    val presence = PresenceSystem(runtime, store, env.location)
+    /** The notify platform and persistent notifications. */
+    val notifications = NotificationCenter(runtime, store, fallback = notify)
+    /** Registry, zone and person commands shared by the server and the app's hub. */
+    val systemApi = SystemApi(runtime, presence)
+    private val disabledGuard = DisabledEntityGuard(runtime)
+
     private var scope: CoroutineScope? = null
     private var sunJob: Job? = null
 
@@ -55,7 +68,10 @@ class AutomationSystem(
         if (scope != null) return
         val sc = CoroutineScope(parent.coroutineContext + SupervisorJob(parent.coroutineContext.job))
         scope = sc
+        notifications.start()
         registerServices()
+        disabledGuard.start(sc)
+        presence.start(sc)
         helpers.start(sc)
         scenes.start()
         scripts.start(sc)
@@ -76,6 +92,10 @@ class AutomationSystem(
         sunJob?.cancel()
         sc.coroutineContext.job.cancelAndJoin()
         runtime.states.remove("sun.sun")
+        // Presence and notification entities are rebuilt from the store on the next start.
+        for (id in runtime.states.states.value.keys) {
+            if (id.startsWith("zone.") || id.startsWith("person.") || id.startsWith("device_tracker.") || id.startsWith("persistent_notification.")) runtime.states.remove(id)
+        }
         scope = null
     }
 
@@ -95,6 +115,20 @@ class AutomationSystem(
     /** Renders [template] against the current states (Developer Tools, `render_template`). */
     fun renderTemplate(template: String, variables: Map<String, Any?> = emptyMap()): RenderInfo =
         env.template(template).renderWithInfo(env, variables)
+
+    /**
+     * As [renderTemplate], reading the states through [view] (null hides an entity): the server renders for non-admins
+     * against what they may see, so a template cannot read the hidden attributes of other people's locations.
+     */
+    fun renderTemplate(template: String, variables: Map<String, Any?>, view: (EntityState) -> EntityState?): RenderInfo {
+        val host = object : com.homecore.smarthome.template.TemplateHost {
+            override fun state(entityId: String): EntityState? = env.state(entityId)?.let(view)
+            override fun allStates(): Collection<EntityState> = env.allStates().mapNotNull(view)
+            override fun now() = env.now()
+            override val timeZone get() = env.timeZone
+        }
+        return env.template(template).renderWithInfo(host, variables)
+    }
 
     // ------------------------------------------------------------------ sun.sun
 

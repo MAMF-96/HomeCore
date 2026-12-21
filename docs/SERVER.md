@@ -22,7 +22,7 @@ HOMECORE_DATA=./data server/build/install/server/bin/server
 | `HOMECORE_PUBLIC_HOST` | this machine's LAN address | Host written into pairing QR payloads (set it when the server sits behind NAT or a proxy). The `Host` header of a request is never used |
 | `HOMECORE_LATITUDE` / `HOMECORE_LONGITUDE` / `HOMECORE_ELEVATION` | unset / unset / `0` | Default home location for sun triggers, conditions and `sun.sun` (until set with `config/core/update`) |
 | `HOMECORE_TIME_ZONE` | system zone | IANA zone the automation engine uses for times (`Europe/Amsterdam`) |
-| `HOMECORE_TRUSTED_PROXIES` | empty | Comma list of proxy IPs whose `X-Forwarded-For` is believed for rate limits. Loopback is always believed; the rightmost address that is not a listed proxy counts as the client |
+| `HOMECORE_TRUSTED_PROXIES` | empty | Comma list of proxy IPs or CIDR ranges (`172.30.0.0/24`) whose `X-Forwarded-For` is believed for rate limits. Loopback is always believed; the rightmost address that is not a listed proxy counts as the client |
 
 `GET /healthz` answers `{"status":"ok","version":"…"}` without authentication.
 
@@ -332,3 +332,66 @@ helpers and developer tools work against the server (Phase 3, `docs/DASHBOARDS.m
 Still open in `docs/ARCHITECTURE-SERVER.md`: the `homecore.yaml` config loader, systemd units, the legacy `/api/v1`
 facade, logbook and statistics, rotating refresh tokens, per-area/entity ACLs, TLS certificate pinning in pairing,
 QR scanning in the app (the payload is typed or pasted), and mDNS browsing on Android/iOS (desktop only).
+
+## Phase 4: system
+
+All commands below are WebSocket commands (`/api/websocket`). Writes to backup, registries, schedule, notify targets,
+energy prefs and system settings are admin-only.
+
+- **Backups**: `backup/list|create|delete|download-token|restore|schedule/get|schedule/set|cancel_restore`. Archives are zip
+  files of the data directory; with a password they are encrypted chunk-wise with AES-256-GCM (key via PBKDF2-SHA256,
+  600k iterations; the count is stored in each file, so older 210k backups still open) and tampering is detected. Download uses `GET /api/backup/download/{token}` with a single-use,
+  short-lived token. Restore validates the archive (path traversal, entry count and size limits against zip bombs),
+  stages it (staging directory `0700`, files `0600`; a manifest that lists a path twice is refused), then swaps on
+  restart: the server exits with **status 3** and relies on its supervisor to start it again (Docker `restart:
+  unless-stopped`/`always`; systemd needs `Restart=always` or `Restart=on-failure`, the latter also restarts on exit 3).
+  **A restore revokes every refresh token, long-lived token and owner token** that came with the data (users and
+  passwords stay, so the owner signs in with the password; a new `owner_token.txt` is written) and raises a Repairs issue
+  listing the token count and the users added, removed or changed compared with the data before the restore. Top-level
+  dot files, `identity.key` and the temp files are never part of a backup. A scheduled backup with encryption stores its
+  password on the server outside the backups (read back exactly as saved); if encryption is on and the password cannot be
+  read the run **fails** (Repairs issue `scheduled_backup_failed`) instead of writing an unencrypted copy. The app also
+  exports/imports its local settings as JSON: neither the hub token nor the notification webhook address is exported,
+  and importing a file that changes the server address or adds addresses drops the token (after a confirmation) unless
+  the new addresses prove they are your server (see Server identity below).
+- **Presence**: `person.*` states derive from device trackers; the app reports `homecore/mobile/update_location`
+  (throttled; latitude, longitude, accuracy and battery must be finite JSON numbers, strings are refused, and a refused
+  report neither counts against the throttle nor changes the tracker; the tracker is saved before the in-memory state
+  changes). Zones have CRUD commands. Privacy: only owners/admins see other persons' locations; users see their own.
+  For everyone else a person or tracker is `home`/`not_home` without coordinates, accuracy, source or exact times
+  (`last_changed`/`last_updated` rounded to the hour; events that change nothing visible are not sent). A zone shows
+  them no `persons` list and counts only the persons they may see; zones have no history for users. `render_template`
+  and `scene/capture` work on that same view, and the `source` of `automation_triggered` events and logbook entries is
+  dropped when it names an entity the reader cannot see. There is no per-platform location provider in the app yet.
+- **Notifications**: persistent notifications (bell, list, dismiss), mobile push through the app WebSocket outbox
+  (no FCM/APNs: delivered only while the app is connected, up to 50 items / 24 h), SMTP with STARTTLS (own client, no
+  javax-mail), webhook, ntfy and telegram targets. Credentials are redacted in listings; saving a listing back keeps the
+  stored value (the `REDACTED` placeholder, or a URL as shown redacted, is never stored). A target that carries a
+  credential (webhook/ntfy token, Telegram bot token) must use `https://`; plain `http://` is accepted only for a host on
+  the local network without a credential. Through the API only admins may call `notify.*` services and
+  `persistent_notification.*` (a user may call the target of their own phone) and dismiss notifications; users can list
+  them. Phones: at most 10 per user; the target is `notify.mobile_app_<name>` (name cut to fit 64 characters, the
+  device id's tail added when the name is taken by another device or target). Actionable notifications fire the
+  `mobile_app_notification_action` event; the server remembers per phone which notifications it delivered and which
+  actions they offered, and accepts `homecore/mobile/notification_action` (`device_id`, `action`, `notification_id`)
+  only for those, once, within 24 hours. The event carries `notification_id` and the tapping user as context.
+- **Logbook**: `logbook/get_events`, `logbook/subscribe`. **Statistics**: 5-minute and hourly rows,
+  `recorder/statistics_during_period` (`5minute` at most 10 days; a request over 50 000 rows is refused as `too_large`;
+  the first period's `change` comes from the one row before the window; 5-minute rows are purged with the states after
+  `HOMECORE_RECORDER_KEEP_DAYS`, hourly rows stay), `recorder/list_statistic_ids`. **Energy**: `energy/get_prefs|save_prefs|get_data`
+  with tariff costs.
+- **System**: `system_health/info`, `repairs/list|ignore`, `update/info|configure|check` (GitHub check off by default),
+  `homecore/wireguard/generate` (client config and server peer; keys are not stored; no QR code).
+- **Remote access**: see `docs/remote-access/` (Caddy + Let's Encrypt compose example with a fixed proxy address and
+  `HOMECORE_TRUSTED_PROXIES`). The app supports several server URLs (an external one must be https) and switches only to
+  an address that proves it is the paired server; SSID-based switching has no platform source yet (internal addresses that
+  list Wi-Fi names are skipped when the Wi-Fi is known and not listed).
+- **Server identity**: the server keeps an instance id and a master key in `identity.key` (`0600`, created at the first
+  start, not in backups). `POST /api/pairing/claim` answers with `instance_id`, `identity_key_id` and `identity_secret`
+  (an HMAC of the master key and the key id); an app that signed in otherwise fetches the same with `POST
+  /api/identity/enroll` (needs a token) on its first connect. Before the app switches address it sends a fresh nonce to
+  `POST /api/identity/challenge` (`{nonce, key_id}`, no token, rate limited) and checks that the answer
+  `HMAC-SHA256(secret, "homecore-identity-v1|<instance_id>|<nonce>")` matches. Only an address that passes is used and
+  the access token is never sent to any other. (HMAC with a per-installation secret, not Ed25519: the app's common code has
+  no signature library on every target. An attacker who can relay a live challenge to the real server in real time is
+  not stopped by this, as with any challenge-response.)

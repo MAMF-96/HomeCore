@@ -22,11 +22,18 @@ class Registries(
     private val areasGate = MutableStateFlow(IDLE)
     private val devicesGate = MutableStateFlow(IDLE)
     private val entitiesGate = MutableStateFlow(IDLE)
+    private val floorsGate = MutableStateFlow(IDLE)
+    private val labelsGate = MutableStateFlow(IDLE)
 
     private val _areas = MutableStateFlow(load(KEY_AREAS, Area.serializer()) { it.id })
     private val _devices = MutableStateFlow(load(KEY_DEVICES, DeviceEntry.serializer()) { it.id })
     private val _entities = MutableStateFlow(load(KEY_ENTITIES, EntityEntry.serializer()) { it.entityId })
 
+    private val _floors = MutableStateFlow(load(KEY_FLOORS, Floor.serializer()) { it.id })
+    private val _labels = MutableStateFlow(load(KEY_LABELS, Label.serializer()) { it.id })
+
+    val floors: StateFlow<Map<String, Floor>> = _floors.asStateFlow()
+    val labels: StateFlow<Map<String, Label>> = _labels.asStateFlow()
     val areas: StateFlow<Map<String, Area>> = _areas.asStateFlow()
     val devices: StateFlow<Map<String, DeviceEntry>> = _devices.asStateFlow()
     /** Keyed by entity id. */
@@ -57,6 +64,35 @@ class Registries(
         // Like HA: devices / entities in a deleted area become unassigned.
         update(_devices, devicesGate, KEY_DEVICES, DeviceEntry.serializer()) { m -> m.mapValues { (_, d) -> if (d.areaId == id) d.copy(areaId = null) else d } }
         update(_entities, entitiesGate, KEY_ENTITIES, EntityEntry.serializer()) { m -> m.mapValues { (_, e) -> if (e.areaId == id) e.copy(areaId = null) else e } }
+    }
+
+    // ------------------------------------------------------------------ floors and labels
+
+    fun floor(id: String): Floor? = _floors.value[id]
+
+    fun upsertFloor(floor: Floor): Floor {
+        update(_floors, floorsGate, KEY_FLOORS, Floor.serializer()) { it + (floor.id to floor) }
+        return floor
+    }
+
+    /** Removes the floor; its areas become floor-less (as in HA). */
+    fun removeFloor(id: String) {
+        update(_floors, floorsGate, KEY_FLOORS, Floor.serializer()) { it - id }
+        update(_areas, areasGate, KEY_AREAS, Area.serializer()) { m -> m.mapValues { (_, a) -> if (a.floorId == id) a.copy(floorId = null) else a } }
+    }
+
+    fun label(id: String): Label? = _labels.value[id]
+
+    fun upsertLabel(label: Label): Label {
+        update(_labels, labelsGate, KEY_LABELS, Label.serializer()) { it + (label.id to label) }
+        return label
+    }
+
+    /** Removes the label and takes it off every entity and device. */
+    fun removeLabel(id: String) {
+        update(_labels, labelsGate, KEY_LABELS, Label.serializer()) { it - id }
+        update(_devices, devicesGate, KEY_DEVICES, DeviceEntry.serializer()) { m -> if (m.values.none { id in it.labels }) m else m.mapValues { (_, d) -> if (id in d.labels) d.copy(labels = d.labels - id) else d } }
+        update(_entities, entitiesGate, KEY_ENTITIES, EntityEntry.serializer()) { m -> if (m.values.none { id in it.labels }) m else m.mapValues { (_, e) -> if (id in e.labels) e.copy(labels = e.labels - id) else e } }
     }
 
     // ------------------------------------------------------------------ devices
@@ -120,6 +156,24 @@ class Registries(
         update(_entities, entitiesGate, KEY_ENTITIES, EntityEntry.serializer()) { m ->
             val cur = m[entityId]
             if (cur == null) { result = null; m } else f(cur).let { result = it; m + (entityId to it) }
+        }
+        return result
+    }
+
+    /**
+     * Gives the entity a new id (keeps its unique id, so its integration still finds it). Fails (null) when [from] is
+     * unknown or [to] is taken; the caller moves the state.
+     */
+    fun renameEntity(from: String, to: String): EntityEntry? {
+        var result: EntityEntry? = null
+        update(_entities, entitiesGate, KEY_ENTITIES, EntityEntry.serializer()) { m ->
+            val cur = m[from]
+            if (cur == null || to in m) { result = null; m } else {
+                val moved = cur.copy(entityId = to)
+                result = moved
+                // Keep insertion order: rebuild the map with the key swapped in place.
+                LinkedHashMap<String, EntityEntry>().also { out -> m.forEach { (k, v) -> if (k == from) out[to] = moved else out[k] = v } }
+            }
         }
         return result
     }
@@ -219,6 +273,8 @@ class Registries(
         const val KEY_AREAS = "core.area_registry"
         const val KEY_DEVICES = "core.device_registry"
         const val KEY_ENTITIES = "core.entity_registry"
+        const val KEY_FLOORS = "core.floor_registry"
+        const val KEY_LABELS = "core.label_registry"
         private val json = Json { ignoreUnknownKeys = true; encodeDefaults = false }
     }
 }

@@ -17,6 +17,7 @@ object Lucide {
     val ArrowLeft: ImageVector by lazy { lucide("arrow-left", true, "m12 19-7-7 7-7", "M19 12H5") }
     val ArrowRight: ImageVector by lazy { lucide("arrow-right", true, "M5 12h14", "m12 5 7 7-7 7") }
     val ArrowUp: ImageVector by lazy { lucide("arrow-up", false, "m5 12 7-7 7 7", "M12 19V5") }
+    val Bell: ImageVector by lazy { lucide("bell", false, "M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9", "M10.3 21a1.94 1.94 0 0 0 3.4 0") }
     val Battery: ImageVector by lazy { lucide("battery", false, "M 22 14 L 22 10", "M4.0 6.0h12.0a2.0 2.0 0 0 1 2.0 2.0v8.0a2.0 2.0 0 0 1 -2.0 2.0h-12.0a2.0 2.0 0 0 1 -2.0 -2.0v-8.0a2.0 2.0 0 0 1 2.0 -2.0z") }
     val BatteryLow: ImageVector by lazy { lucide("battery-low", false, "M22 14v-4", "M6 14v-4", "M4.0 6.0h12.0a2.0 2.0 0 0 1 2.0 2.0v8.0a2.0 2.0 0 0 1 -2.0 2.0h-12.0a2.0 2.0 0 0 1 -2.0 -2.0v-8.0a2.0 2.0 0 0 1 2.0 -2.0z") }
     val Bolt: ImageVector by lazy { lucide("bolt", false, "M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z", "M8.0 12.0a4.0 4.0 0 1 0 8.0 0a4.0 4.0 0 1 0 -8.0 0") }

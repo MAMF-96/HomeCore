@@ -87,7 +87,10 @@ fun LovelaceCard(card: JsonObject, modifier: Modifier = Modifier, depth: Int = 0
         "weather-forecast" -> WeatherCard(card, modifier)
         "calendar" -> CalendarCard(card, modifier)
         "markdown" -> MarkdownCard(card, modifier)
-        "map" -> MapCard(card, modifier)
+        "map" -> com.homecore.smarthome.ui.system.MapCardView(card, modifier)
+        "logbook" -> com.homecore.smarthome.ui.system.LogbookCard(card, modifier)
+        "statistics-graph" -> com.homecore.smarthome.ui.system.StatisticsGraphCard(card, modifier)
+        "energy-summary" -> com.homecore.smarthome.ui.system.EnergySummaryCard(card, modifier)
         "heading" -> HeadingCard(card, modifier)
         "conditional" -> ConditionalCard(card, modifier, depth)
         "horizontal-stack" -> Row(modifier, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -534,31 +537,6 @@ private fun inline(s: String) = buildAnnotatedString {
                 i = end + 1
             }
             else -> { append(s[i]); i++ }
-        }
-    }
-}
-
-@Composable
-private fun MapCard(card: JsonObject, modifier: Modifier) = Frame(modifier) {
-    CardTitle(card.s("title") ?: "Map", icon = Lucide.MapPin)
-    Box(
-        Modifier.fillMaxWidth().aspectRatio(2f).padding(top = 8.dp).clip(RoundedCornerShape(12.dp)),
-        contentAlignment = Alignment.Center,
-    ) {
-        val grid = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.07f)
-        Canvas(Modifier.fillMaxWidth().aspectRatio(2f)) {
-            val step = 24.dp.toPx()
-            var x = 0f
-            while (x < size.width) { drawLine(grid, Offset(x, 0f), Offset(x, size.height)); x += step }
-            var y = 0f
-            while (y < size.height) { drawLine(grid, Offset(0f, y), Offset(size.width, y)); y += step }
-        }
-        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            card.entityRows().take(6).forEach { (id, _) ->
-                val st = rememberEntity(id)
-                val lat = st?.attrNum("latitude"); val lon = st?.attrNum("longitude")
-                Text("${st?.name() ?: id}  ${if (lat != null && lon != null) "${formatNum(lat)}, ${formatNum(lon)}" else st?.display() ?: "—"}", style = MaterialTheme.typography.labelSmall, fontFamily = mono)
-            }
         }
     }
 }

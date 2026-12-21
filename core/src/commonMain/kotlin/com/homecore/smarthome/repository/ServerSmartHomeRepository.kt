@@ -132,12 +132,19 @@ class ServerSmartHomeRepository(
      * connection drops (the server forgets the subscription); collect again after reconnecting to resubscribe.
      * Events are buffered up to [EVENT_BUFFER]; beyond that the oldest are dropped rather than blocking the socket.
      */
-    fun subscribeEvents(eventType: String?): Flow<JsonObject> = kotlinx.coroutines.flow.callbackFlow {
+    fun subscribeEvents(eventType: String?): Flow<JsonObject> =
+        subscribe("subscribe_events", if (eventType != null) buildJsonObject { put("event_type", eventType) } else JsonObject(emptyMap()))
+
+    /**
+     * Any subscribing command (`subscribe_events`, `logbook/subscribe`, `homecore/mobile/subscribe_notifications`): the flow
+     * carries the `event` of each push. Same lifetime and buffering as [subscribeEvents].
+     */
+    fun subscribe(type: String, body: JsonObject = JsonObject(emptyMap())): Flow<JsonObject> = kotlinx.coroutines.flow.callbackFlow {
         var subId: Long? = null
-        request("subscribe_events", onId = { id ->
+        request(type, onId = { id ->
             subId = id
             eventListeners[id] = EventSubscriber(onEvent = { ev -> trySend(ev) }, onClose = { close() })
-        }) { if (eventType != null) put("event_type", eventType) }
+        }) { body.forEach { (k, v) -> if (k != "id" && k != "type") put(k, v) } }
         awaitClose {
             val id = subId ?: return@awaitClose
             scope.launch {
@@ -347,6 +354,13 @@ class ServerSmartHomeRepository(
          * `POST {http(s)://host:port}/api/pairing/claim`. The code is single use and valid 5 minutes.
          */
         suspend fun claimPairingCode(client: HttpClient, host: String, port: Int, useTls: Boolean, code: String, deviceName: String): Result<String> =
+            claimPairing(client, host, port, useTls, code, deviceName).map { it.token }
+
+        /** A successful pairing: the access token and, from a server that has one, the identity to verify it by later. */
+        data class Pairing(val token: String, val identity: com.homecore.smarthome.system.ServerIdentity?)
+
+        /** As [claimPairingCode], also returning the server identity the answer carries. */
+        suspend fun claimPairing(client: HttpClient, host: String, port: Int, useTls: Boolean, code: String, deviceName: String): Result<Pairing> =
             runCatchingCancellable {
                 val url = "${if (useTls) "https" else "http"}://$host:$port/api/pairing/claim"
                 val response = client.post(url) {
@@ -354,7 +368,14 @@ class ServerSmartHomeRepository(
                 }
                 val body = runCatching { Json.parseToJsonElement(response.bodyAsText()).jsonObject }.getOrNull()
                 when (response.status.value) {
-                    200 -> body?.str("access_token") ?: throw CommandFailedException("Unexpected answer from the server")
+                    200 -> {
+                        val token = body?.str("access_token") ?: throw CommandFailedException("Unexpected answer from the server")
+                        val identity = body.str("instance_id")?.let { inst ->
+                            val key = body.str("identity_key_id"); val secret = body.str("identity_secret")
+                            if (key != null && secret != null) com.homecore.smarthome.system.ServerIdentity(inst, key, secret) else null
+                        }
+                        Pairing(token, identity)
+                    }
                     429 -> throw CommandFailedException("Too many attempts, wait a minute")
                     else -> throw CommandFailedException(body?.str("message") ?: "Pairing failed (HTTP ${response.status.value})")
                 }

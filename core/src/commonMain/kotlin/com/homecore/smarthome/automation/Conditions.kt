@@ -49,6 +49,13 @@ class ConditionChecker(private val env: AutomationEnv) {
             val id = ((vars["trigger"] as? Map<*, *>)?.get("id"))?.let(::pyStr)
             id != null && id in c.ids
         }
+        is ConditionConfig.Zone -> {
+            val zone = env.state(env.renderString(c.zone, vars))
+            zone != null && c.entityIds.map { env.renderString(it, vars) }.all { id ->
+                val tracker = env.state(id)
+                tracker != null && com.homecore.smarthome.presence.Geo.contains(zone, tracker) == true
+            }
+        }
         is ConditionConfig.State -> {
             val forDur = env.renderDuration(c.forDuration, vars)
             val ids = c.entityIds.map { env.renderString(it, vars) }

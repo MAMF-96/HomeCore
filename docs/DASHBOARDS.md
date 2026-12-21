@@ -81,3 +81,9 @@ follows RTL.
 Card types beyond the 20 above (picture-elements, statistics graph, energy, logbook, alarm panel, webpage), a real map,
 card `features` (tile controls), per-card visibility rules, themes and kiosk mode (M3.3), drag across views, and
 history from the server's recorder in sensor cards (they use what the app saw).
+
+## Phase 4 cards
+
+`map` (OpenStreetMap tiles with one-time consent, in-memory tile cache, attribution always shown, zones and person
+markers filtered by privacy), `logbook`, `statistics-graph` (uses `recorder/statistics_during_period`) and
+`energy-summary`. The System tab hosts the full Logbook, Energy and Registry screens.

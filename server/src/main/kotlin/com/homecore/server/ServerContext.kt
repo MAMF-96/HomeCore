@@ -2,6 +2,7 @@ package com.homecore.server
 
 import com.homecore.server.api.WsSessionRegistry
 import com.homecore.server.auth.AuthService
+import com.homecore.server.auth.Principal
 import com.homecore.server.auth.PairingService
 import com.homecore.server.auth.RateLimiter
 import com.homecore.server.auth.SetupCode
@@ -61,7 +62,70 @@ class ServerContext(
     val homekit: HomeKitBridge? = null,
     /** Dashboards (`lovelace/...` commands); null answers `not_supported`. */
     val dashboards: com.homecore.smarthome.dashboard.DashboardStore? = null,
+    /** Backup and restore; null answers `not_supported`. */
+    val backups: com.homecore.server.backup.BackupService? = null,
+    /** Long-term statistics (needs the recorder). */
+    val statistics: com.homecore.server.recorder.Statistics? = null,
+    /** Configured notify targets (e-mail, webhook, ntfy, Telegram). */
+    val notifyTargets: com.homecore.server.notify.NotifyService? = null,
+    /** The mobile app companion (push over WebSocket, location reports). */
+    val mobile: com.homecore.server.notify.MobileService? = null,
+    val updates: com.homecore.server.system.UpdateChecker? = null,
+    /** This server's identity, proved to apps that challenge it (`/api/identity/challenge`). */
+    val identity: com.homecore.server.auth.ServerIdentity = com.homecore.server.auth.ServerIdentity.ephemeral(),
+    val repairs: com.homecore.server.system.RepairsRegistry = com.homecore.server.system.RepairsRegistry(null),
+    /** Energy dashboard preferences (`energy/...` commands). */
+    val energy: com.homecore.server.system.EnergyStore? = null,
+    val startedAt: kotlinx.datetime.Instant = kotlinx.datetime.Clock.System.now(),
+    /** Called after a restore was staged: the process should exit so its supervisor restarts it (null in tests). */
+    val restart: (() -> Unit)? = null,
 ) {
+    /** Zones, persons and trackers of the hub's automation system (null without one). */
+    val presence: com.homecore.smarthome.presence.PresenceSystem? get() = automation?.presence
+
+    /**
+     * Location privacy: only admins see where other people are. A user sees their own person and phones in full; for other
+     * persons and trackers the state is cut to `home` / `not_home` (never a zone name), coordinates, accuracy and the
+     * source are removed, and the timestamps are rounded to the hour (a move is not timed to the second). A zone keeps its
+     * place but loses its `persons` list, and its count only includes the persons the user may see.
+     */
+    fun visibleState(principal: Principal, state: EntityState): EntityState {
+        if (principal.isAdmin) return state
+        val domain = state.entityId.substringBefore('.')
+        if (domain == "zone") return visibleZone(principal, state)
+        if (domain != "person" && domain != "device_tracker") return state
+        if (state.entityId in presence?.entitiesOwnedBy(principal.userId).orEmpty()) return state
+        val coarse = if (state.state == "home" || state.state == "unknown" || state.state == "unavailable") state.state else "not_home"
+        return state.copy(
+            state = coarse, attributes = JsonObject(state.attributes.filterKeys { it !in LOCATION_ATTRIBUTES }),
+            lastChanged = roundTime(state.lastChanged), lastUpdated = roundTime(state.lastUpdated),
+            context = state.context.copy(userId = null, parentId = null),
+        )
+    }
+
+    private fun visibleZone(principal: Principal, zone: EntityState): EntityState {
+        val owned = presence?.entitiesOwnedBy(principal.userId).orEmpty()
+        val here = (zone.attributes["persons"] as? kotlinx.serialization.json.JsonArray)
+            ?.count { ((it as? kotlinx.serialization.json.JsonPrimitive)?.content ?: "") in owned } ?: 0
+        return zone.copy(
+            state = if (zone.attributes["persons"] == null) zone.state else here.toString(),
+            attributes = JsonObject(zone.attributes - "persons"),
+            lastChanged = roundTime(zone.lastChanged), lastUpdated = roundTime(zone.lastUpdated),
+            context = zone.context.copy(userId = null, parentId = null),
+        )
+    }
+
+    /** False for the location entities of other people and for zones (their occupancy is person data), for non-admins: history, logbook and events leave them out or show them coarsened. */
+    fun canSeeEntity(principal: Principal, entityId: String): Boolean {
+        if (principal.isAdmin) return true
+        val domain = entityId.substringBefore('.')
+        if (domain == "zone") return false
+        if (domain != "person" && domain != "device_tracker") return true
+        return entityId in presence?.entitiesOwnedBy(principal.userId).orEmpty()
+    }
+
+    fun statesFor(principal: Principal): List<EntityState> = states().map { visibleState(principal, it) }
+
     /** Owner tokens of M0.3 (`server.tokens.json`); they keep working as the owner. */
     val tokens: TokenStore get() = auth.legacyTokens
 
@@ -93,6 +157,10 @@ class ServerContext(
     /** All states, in the order the state machine holds them. */
     fun states(): List<EntityState> = entities.states.states.value.values.toList()
 
+    /** Whether [principal] may call `domain.service` through the API (some services, like `notify.*`, are admin-only). */
+    fun mayCallService(principal: Principal, domain: String, service: String): Boolean =
+        entities.services.mayCall(domain, service, principal.isAdmin, principal.userId)
+
     /** Calls `domain.service` on the entity layer. Target keys inside [serviceData] are honoured, as in HA. */
     suspend fun callService(
         domain: String,
@@ -117,3 +185,9 @@ class ServerContext(
         return ids.mapNotNull { entities.states.get(it) }
     }
 }
+
+/** Hour resolution: enough for "when did they get home" to stay vague. */
+internal fun roundTime(t: kotlinx.datetime.Instant): kotlinx.datetime.Instant = kotlinx.datetime.Instant.fromEpochSeconds(t.epochSeconds / 3600 * 3600)
+
+/** Attributes that reveal where somebody is. */
+private val LOCATION_ATTRIBUTES = setOf("latitude", "longitude", "gps_accuracy", "source", "altitude", "battery_level", "vertical_accuracy", "speed", "course")

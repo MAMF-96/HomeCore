@@ -101,6 +101,7 @@ class TriggerEngine(private val env: AutomationEnv) {
                     if (e.type == type) onTrigger(base + mapOf("event" to t.event, "description" to "Home Assistant ${t.event}"))
                 }
             }
+            is TriggerConfig.Zone -> zoneTrigger(scope, t, base, variables, onTrigger)
             is TriggerConfig.Calendar -> t.entityIds.forEach { calendarTrigger(scope, t, it, base, variables, onTrigger) }
             is TriggerConfig.Webhook -> scope.launch(start = CoroutineStart.UNDISPATCHED) {
                 val unregister = env.webhooks.register(t.webhookId, t.allowedMethods, t.localOnly) { req ->
@@ -110,6 +111,38 @@ class TriggerEngine(private val env: AutomationEnv) {
                     ))
                 }
                 try { awaitCancellation() } finally { unregister() }
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------ zone
+
+    /**
+     * `zone` trigger: fires when a tracker goes from outside to inside the zone (`enter`) or the reverse (`leave`).
+     * Both the old and the new state must tell their position (coordinates, or a state naming the zone); an
+     * unavailable tracker never fires.
+     */
+    private fun zoneTrigger(scope: CoroutineScope, t: TriggerConfig.Zone, base: Map<String, Any?>, variables: Map<String, Any?>, onTrigger: TriggerAction) {
+        val ids = t.entityIds.map { env.renderString(it, variables) }.toSet()
+        val zoneId = env.renderString(t.zone, variables)
+        scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            env.states.changes.collect { ch ->
+                if (ch.entityId !in ids) return@collect
+                val old = ch.oldState ?: return@collect
+                val new = ch.newState ?: return@collect
+                val zone = env.state(zoneId) ?: return@collect
+                val was = com.homecore.smarthome.presence.Geo.contains(zone, old) ?: return@collect
+                val now = com.homecore.smarthome.presence.Geo.contains(zone, new) ?: return@collect
+                val fire = if (t.event == "enter") !was && now else was && !now
+                if (!fire) return@collect
+                onTrigger(base + mapOf(
+                    "entity_id" to ch.entityId,
+                    "from_state" to TemplateState(old, env.timeZone),
+                    "to_state" to TemplateState(new, env.timeZone),
+                    "zone" to TemplateState(zone, env.timeZone),
+                    "event" to t.event,
+                    "description" to "${ch.entityId} ${if (t.event == "enter") "entered" else "left"} $zoneId",
+                ))
             }
         }
     }

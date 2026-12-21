@@ -52,6 +52,25 @@ data class Area(
     val aliases: List<String> = emptyList(),
 )
 
+/** A floor of the home; areas point at it with `floorId`. */
+@Serializable
+data class Floor(
+    val id: String,
+    val name: String,
+    val level: Int? = null,
+    val icon: String? = null,
+)
+
+/** A label: a free tag for entities, devices and areas. */
+@Serializable
+data class Label(
+    val id: String,
+    val name: String,
+    val color: String? = null,
+    val icon: String? = null,
+    val description: String? = null,
+)
+
 /** A physical (or logical) device that owns one or more entities. */
 @Serializable
 data class DeviceEntry(
@@ -74,6 +93,7 @@ data class DeviceEntry(
     /** HomeCore legacy device kind (`SWITCH`, `LIGHT`, `AC`, `SENSOR`, `CAMERA`), used to project back to `SmartDevice`. */
     val legacyType: String? = null,
     val disabled: Boolean = false,
+    val labels: List<String> = emptyList(),
 )
 
 /** Registry record of an entity: a stable [uniqueId] mapped to a user-visible [entityId]. */
@@ -113,6 +133,7 @@ object EventTypes {
     const val CALL_SERVICE = "call_service"
     const val HOMECORE_STARTED = "homecore_started"
     const val AUTOMATION_TRIGGERED = "automation_triggered"
+    const val SCRIPT_STARTED = "script_started"
     const val WEBHOOK = "webhook"
     const val REGISTRY_UPDATED = "registry_updated"
 }

@@ -166,6 +166,24 @@ class Recorder(
     /** Records one state or event directly (tests, imports); normally they arrive from the bus. */
     fun record(event: Event) = enqueue(Item.Record(event, approxBytes(event)))
 
+    /** Runs [block] on a reader connection (statistics and logbook queries). */
+    internal suspend fun <T> read(block: (Connection) -> T): T = withReader(block)
+
+    /** Runs [block] on the single writer connection and commits (rolls back when it throws). Serialised with the event writer. */
+    internal suspend fun <T> write(block: (Connection) -> T): T = withContext(Dispatchers.IO) {
+        synchronized(writer) {
+            try {
+                block(writer).also { writer.commit() }
+            } catch (e: Throwable) {
+                runCatching { writer.rollback() }
+                throw e
+            }
+        }
+    }
+
+    /** Size of the database file with its WAL, in bytes (system health). */
+    fun databaseBytes(): Long = listOf("", "-wal").sumOf { suffix -> runCatching { Files.size(dbFile.resolveSibling(dbFile.fileName.toString() + suffix)) }.getOrDefault(0L) }
+
     /** Number of events dropped because the queue was full. */
     fun droppedEvents(): Long = dropped.get()
 
@@ -404,6 +422,8 @@ class Recorder(
         var removed = 0
         writer.prepareStatement("DELETE FROM states WHERE last_updated_ts < ?").use { it.setDouble(1, ts); removed += it.executeUpdate() }
         writer.prepareStatement("DELETE FROM events WHERE time_fired_ts < ?").use { it.setDouble(1, ts); removed += it.executeUpdate() }
+        // Five-minute statistics are kept as long as the states (the hourly rows stay for good).
+        writer.prepareStatement("DELETE FROM statistics_short_term WHERE start_ts < ?").use { it.setLong(1, cutoff.epochSeconds); it.executeUpdate() }
         writer.createStatement().use { st ->
             st.executeUpdate("DELETE FROM state_attributes WHERE attributes_id NOT IN (SELECT DISTINCT attributes_id FROM states WHERE attributes_id IS NOT NULL)")
             st.executeUpdate("DELETE FROM states_meta WHERE metadata_id NOT IN (SELECT DISTINCT metadata_id FROM states)")
@@ -496,6 +516,10 @@ class Recorder(
                 SCHEMA_V1.forEach { st.executeUpdate(it) }
                 st.executeUpdate("INSERT INTO schema_version(version) VALUES (1)")
             }
+            if (version < 2) {
+                SCHEMA_V2.forEach { st.executeUpdate(it) }
+                st.executeUpdate("INSERT INTO schema_version(version) VALUES (2)")
+            }
         }
         conn.commit()
     }
@@ -506,7 +530,7 @@ class Recorder(
 
     companion object {
         const val DEFAULT_KEEP_DAYS = 10
-        const val SCHEMA_VERSION = 1
+        const val SCHEMA_VERSION = 2
         /** The queue holds about this much event JSON; beyond it the oldest events go (see [enqueue]). */
         const val MAX_QUEUE_BYTES = 16L * 1024 * 1024
         private const val EVENT_OVERHEAD_BYTES = 128
@@ -528,6 +552,16 @@ class Recorder(
             """CREATE TABLE IF NOT EXISTS events(event_id INTEGER PRIMARY KEY, event_type_id INTEGER NOT NULL, event_data TEXT,
                time_fired_ts REAL NOT NULL, context_id TEXT, context_user_id TEXT)""",
             "CREATE INDEX IF NOT EXISTS ix_events_time ON events(time_fired_ts)",
+        )
+
+        /** Long-term statistics: sensors with a `state_class`, 5-minute and hourly (see [Statistics]). */
+        private val SCHEMA_V2 = listOf(
+            """CREATE TABLE IF NOT EXISTS statistics_meta(metadata_id INTEGER PRIMARY KEY, statistic_id TEXT NOT NULL UNIQUE,
+               unit TEXT, state_class TEXT NOT NULL, name TEXT)""",
+            """CREATE TABLE IF NOT EXISTS statistics_short_term(metadata_id INTEGER NOT NULL, start_ts INTEGER NOT NULL,
+               mean REAL, min REAL, max REAL, state REAL, sum REAL, last_reset TEXT, PRIMARY KEY(metadata_id, start_ts))""",
+            """CREATE TABLE IF NOT EXISTS statistics(metadata_id INTEGER NOT NULL, start_ts INTEGER NOT NULL,
+               mean REAL, min REAL, max REAL, state REAL, sum REAL, last_reset TEXT, PRIMARY KEY(metadata_id, start_ts))""",
         )
 
         fun Instant.toTs(): Double = epochSeconds + nanosecondsOfSecond / 1_000_000_000.0

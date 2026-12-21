@@ -260,8 +260,12 @@ internal class Evaluator(val host: TemplateHost, val limits: TemplateLimits) {
                 val fn = eval(e.target, scope)
                 val args = e.args.map { eval(it, scope) }
                 val kwargs = e.kwargs.associate { (k, v) -> k to eval(v, scope) }
-                (fn as? TemplateFunction)?.call(args, kwargs)
-                    ?: if (fn is StatesObject) fn.call(args, kwargs) else throw TemplateException("${describe(e.target)} is not callable")
+                // A function may return None (null): that is a result, not "not callable".
+                when (fn) {
+                    is TemplateFunction -> fn.call(args, kwargs)
+                    is StatesObject -> fn.call(args, kwargs)
+                    else -> throw TemplateException("${describe(e.target)} is not callable")
+                }
             }
             is Expr.Filter -> Builtins.filter(this, e.name, eval(e.target, scope), e.args.map { eval(it, scope) }, e.kwargs.associate { (k, v) -> k to eval(v, scope) })
             is Expr.Test -> Builtins.test(this, e.name, eval(e.target, scope), e.args.map { eval(it, scope) }) != e.negated

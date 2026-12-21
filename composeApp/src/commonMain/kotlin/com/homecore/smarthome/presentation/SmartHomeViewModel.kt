@@ -30,7 +30,7 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
-enum class AppTab { HOME, CAMERAS, SCENES, DEVICES, SETTINGS, DASHBOARDS, AUTOMATIONS, HELPERS, DEVTOOLS }
+enum class AppTab { HOME, CAMERAS, SCENES, DEVICES, SETTINGS, DASHBOARDS, AUTOMATIONS, HELPERS, DEVTOOLS, SYSTEM }
 
 data class UiMessage(val text: String, val isError: Boolean = false)
 
@@ -423,12 +423,15 @@ class SmartHomeViewModel(private val c: AppContainer) : ViewModel() {
         }
         _serverBusy.value = true
         // The LAN client never carries the current hub token to the new server.
-        val result = com.homecore.smarthome.repository.ServerSmartHomeRepository.claimPairingCode(
+        val result = com.homecore.smarthome.repository.ServerSmartHomeRepository.claimPairing(
             c.lanHttpClient, targetHost, targetPort, useTls, code, "HomeCore app (${c.platform.kind.name.lowercase()})",
         )
         _serverBusy.value = false
         result.fold(
-            onSuccess = { token ->
+            onSuccess = { pairing ->
+                val token = pairing.token
+                // The identity of this server (or none, for an older one): later address switching verifies against it.
+                pairing.identity.let { found -> if (found != null) c.serverIdentityStore.save(found) else c.serverIdentityStore.clear() }
                 prefs.setHubConfig(hubConfig.value.copy(
                     backend = com.homecore.smarthome.model.BackendType.HOMECORE_SERVER,
                     host = targetHost, httpPort = targetPort, useTls = useTls, apiToken = token,

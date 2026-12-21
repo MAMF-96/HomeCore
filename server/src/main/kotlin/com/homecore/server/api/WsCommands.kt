@@ -100,7 +100,7 @@ internal suspend fun DefaultWebSocketServerSession.handleExtendedCommand(
                 }
             }
         }
-        "history/history_during_period" -> historyDuringPeriod(ctx, id, message)
+        "history/history_during_period" -> historyDuringPeriod(ctx, principal, id, message)
         "config/area_registry/list" -> reply(WsMessages.result(id, JsonArray(ctx.entities.registries.areas.value.values.map { a ->
             buildJsonObject {
                 put("area_id", a.id)
@@ -122,6 +122,7 @@ internal suspend fun DefaultWebSocketServerSession.handleExtendedCommand(
                 put("suggested_area", d.suggestedArea)
                 put("config_entries", JsonArray(listOfNotNull(d.integrationId).map(::JsonPrimitive)))
                 put("disabled_by", if (d.disabled) "user" else null)
+                put("labels", JsonArray(d.labels.map(::JsonPrimitive)))
                 // HomeCore extensions, used by the app to rebuild its device cards.
                 put("hc_name_ar", d.nameAr)
                 put("hc_protocol", d.protocol)
@@ -337,7 +338,7 @@ fun redactedConfig(config: IntegrationConfig): JsonObject {
  * The span is clamped to [HistoryLimits.MAX_SPAN_DAYS]; more than [HistoryLimits.MAX_ENTITY_IDS] entities, a malformed
  * list, or a result over [HistoryLimits.MAX_ROWS] rows is an error (never a silent truncation).
  */
-private suspend fun DefaultWebSocketServerSession.historyDuringPeriod(ctx: ServerContext, id: Long, message: JsonObject) {
+private suspend fun DefaultWebSocketServerSession.historyDuringPeriod(ctx: ServerContext, principal: Principal, id: Long, message: JsonObject) {
     val recorder = ctx.recorder ?: run {
         reply(WsMessages.error(id, "not_supported", "Recorder is disabled"))
         return
@@ -380,7 +381,7 @@ private suspend fun DefaultWebSocketServerSession.historyDuringPeriod(ctx: Serve
         reply(WsMessages.error(id, "too_large", e.message ?: "History is too large"))
         return
     }
-    reply(WsMessages.result(id, CompressedStates.history(rows, flag("minimal_response", false), noAttributes) as JsonElement))
+    reply(WsMessages.result(id, CompressedStates.history(rows.filterKeys { ctx.canSeeEntity(principal, it) }, flag("minimal_response", false), noAttributes) as JsonElement))
 }
 
 /** `entity_ids` as a list (or one id). Absent or null gives null; anything else that is not a string list throws. */

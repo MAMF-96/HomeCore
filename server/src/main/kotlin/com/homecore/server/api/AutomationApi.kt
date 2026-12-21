@@ -100,8 +100,11 @@ object AutomationApi {
         "counter", "timer", "schedule", "template", "utility_meter", "derivative", "min_max", "threshold",
     )
 
+    /** What a non-admin reader may see: [canSee] decides whether an entity shows at all, [view] is the state as they see it. */
+    class Reader(val canSee: (String) -> Boolean, val view: (com.homecore.smarthome.entity.EntityState) -> com.homecore.smarthome.entity.EntityState?)
+
     /** Runs one command and returns the result value; throws [ApiError] / config exceptions on failure. */
-    suspend fun run(sys: AutomationSystem, type: String, m: JsonObject): JsonElement {
+    suspend fun run(sys: AutomationSystem, type: String, m: JsonObject, reader: Reader? = null): JsonElement {
         helperCommand(type, sys)?.let { (helperType, op) -> return helper(sys, helperType, op, m) }
         return when (type) {
             "automation/config" -> {
@@ -168,7 +171,8 @@ object AutomationApi {
             "scene/capture" -> {
                 val ids = (m["entity_ids"] as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.content }
                     ?: throw ApiError("invalid_format", "entity_ids is required")
-                sys.scenes.capture(ids)
+                // A non-admin captures only what they may see, in the form they see it (no hidden person or tracker).
+                sys.scenes.capture(if (reader == null) ids else ids.filter { reader.canSee(it) })
             }
 
             "blueprint/list" -> {
@@ -198,7 +202,7 @@ object AutomationApi {
             "render_template" -> {
                 val template = m.req("template")
                 val vars = (m["variables"] as? JsonObject)?.mapValues { jsonToValue(it.value) }.orEmpty()
-                val info = sys.renderTemplate(template, vars)
+                val info = if (reader == null) sys.renderTemplate(template, vars) else sys.renderTemplate(template, vars) { reader.view(it) }
                 buildJsonObject {
                     put("result", valueToJson(info.value))
                     put("listeners", buildJsonObject {
@@ -315,7 +319,8 @@ internal suspend fun DefaultWebSocketServerSession.handleAutomationCommand(
         return true
     }
     try {
-        reply(WsMessages.result(id, AutomationApi.run(sys, type, message)))
+        val reader = if (principal.isAdmin) null else AutomationApi.Reader({ ctx.canSeeEntity(principal, it) && it.substringBefore('.') != "zone" }, { ctx.visibleState(principal, it) })
+        reply(WsMessages.result(id, AutomationApi.run(sys, type, message, reader)))
     } catch (e: kotlinx.coroutines.CancellationException) {
         throw e
     } catch (e: Exception) {

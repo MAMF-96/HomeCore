@@ -44,6 +44,7 @@ private val CARD_TYPES_EN = mapOf(
     "history-graph" to "History graph", "picture-entity" to "Camera / picture", "weather-forecast" to "Weather forecast",
     "calendar" to "Calendar", "markdown" to "Markdown", "map" to "Map", "heading" to "Heading", "conditional" to "Conditional",
     "horizontal-stack" to "Horizontal stack", "vertical-stack" to "Vertical stack", "grid" to "Grid",
+    "logbook" to "Logbook", "statistics-graph" to "Statistics graph", "energy-summary" to "Energy summary",
 )
 private val CARD_TYPES_AR = mapOf(
     "tile" to "بلاطة", "button" to "زر", "entities" to "كيانات", "glance" to "نظرة سريعة", "light" to "إضاءة",
@@ -51,6 +52,7 @@ private val CARD_TYPES_AR = mapOf(
     "history-graph" to "رسم السجل", "picture-entity" to "كاميرا / صورة", "weather-forecast" to "توقعات الطقس",
     "calendar" to "التقويم", "markdown" to "نص منسق", "map" to "خريطة", "heading" to "عنوان", "conditional" to "مشروط",
     "horizontal-stack" to "تكديس أفقي", "vertical-stack" to "تكديس عمودي", "grid" to "شبكة",
+    "logbook" to "السجل", "statistics-graph" to "رسم الإحصاءات", "energy-summary" to "ملخص الطاقة",
 )
 
 private val TRIGGERS_EN = mapOf(

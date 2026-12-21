@@ -111,6 +111,10 @@ class ScriptManager(
         val trace = RunTrace("script", id, newContextId().take(16), context, inst.raw, "manual", now)
         traces.add(trace)
         trace.step("trigger", now, changedVariables = vars.filterKeys { it != "this" })
+        env.bus.fire("script_started", kotlinx.serialization.json.buildJsonObject {
+            put("name", config.alias)
+            put("entity_id", inst.entityId)
+        }, context)
         val done = CompletableDeferred<String?>()
         val (outcome, job) = controller.start {
             var failure: String? = null

@@ -54,6 +54,16 @@ class TokenStore(
         return matched
     }
 
+    /** Removes every token (after a restore: the restored ones are not trusted). Returns their digests. Persists first. */
+    @Synchronized
+    fun clear(): Set<String> {
+        val digests = document.tokens.map { it.sha256 }.toSet()
+        val next = TokenDocument()
+        store.write(KEY, json.encodeToString(TokenDocument.serializer(), next))
+        document = next
+        return digests
+    }
+
     @Synchronized
     fun count(): Int = document.tokens.size
 

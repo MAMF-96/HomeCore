@@ -48,10 +48,18 @@ class ServerHarness(
     val dbDir: java.nio.file.Path = java.nio.file.Files.createTempDirectory("homecore-test")
     val setupFile: java.nio.file.Path = dbDir.resolve(SetupCode.FILE_NAME)
     val recorder = Recorder(dbDir.resolve("homecore.db"), commitInterval = 50.milliseconds, maxRows = maxRows).also { it.start(scope, entities.bus.events) }
+    val restarts = java.util.concurrent.atomic.AtomicInteger()
+    val automation = requireNotNull(hub.automationSystem)
+    val backups = com.homecore.server.backup.BackupService(dbDir, "test", databaseFile = dbDir.resolve("homecore.db"), store = store, pbkdf2Iterations = 1_000)
+    val statistics = com.homecore.server.recorder.Statistics(recorder)
+    val notifyTargets = com.homecore.server.notify.NotifyService(automation.notifications, store, http).also { it.start() }
+    val mobile = com.homecore.server.notify.MobileService(automation.notifications, automation.presence, store).also { it.start() }
     val ctx = ServerContext(
         entities, auth, locationName = "Test home", recorder = recorder, hub = hub, port = 8123,
         trustedProxies = trustedProxies, setupCode = SetupCode.of(setupCodeText, setupFile), sessionRecheckMillis = recheckMillis,
         dashboards = com.homecore.smarthome.dashboard.DashboardStore(store),
+        backups = backups, statistics = statistics, notifyTargets = notifyTargets, mobile = mobile,
+        energy = com.homecore.server.system.EnergyStore(store), restart = { restarts.incrementAndGet() },
     )
     val fakeCalls = mutableListOf<ServiceCall>()
 

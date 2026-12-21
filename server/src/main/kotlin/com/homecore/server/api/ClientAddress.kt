@@ -12,13 +12,13 @@ object ClientAddress {
      * the first untrusted address is the client. Anything malformed falls back to the peer.
      */
     fun resolve(peer: String, forwardedFor: String?, trustedProxies: Set<String>): String {
-        val trusted = trustedProxies.mapTo(HashSet()) { canonical(it) }
+        val trusted = trustedProxies.mapTo(HashSet()) { canonicalEntry(it) }
         val me = canonical(peer)
-        if (forwardedFor.isNullOrBlank() || !(isLoopback(me) || me in trusted)) return me
+        if (forwardedFor.isNullOrBlank() || !(isLoopback(me) || isTrusted(me, trusted))) return me
         val chain = forwardedFor.split(',').map { canonical(it.trim()) }
         if (chain.isEmpty() || chain.any { !isIpLiteral(it) }) return me
         for (hop in chain.asReversed()) {
-            if (hop !in trusted) return hop
+            if (!isTrusted(hop, trusted)) return hop
         }
         return chain.first()
     }
@@ -30,20 +30,53 @@ object ClientAddress {
      * address is not trusted for anything else (rate limits use [resolve]).
      */
     fun isLocal(peer: String, forwardedFor: String?, trustedProxies: Set<String>): Boolean {
-        val trusted = trustedProxies.mapTo(HashSet()) { canonical(it) }
+        val trusted = trustedProxies.mapTo(HashSet()) { canonicalEntry(it) }
         val me = canonical(peer)
-        if (!(isLoopback(me) || me in trusted)) return isLanAddress(me)
+        if (!(isLoopback(me) || isTrusted(me, trusted))) return isLanAddress(me)
         if (forwardedFor == null) return false
         val chain = forwardedFor.split(',').map { canonical(it.trim()) }
         if (chain.any { !isIpLiteral(it) }) return false
         return isLanAddress(resolve(peer, forwardedFor, trustedProxies))
     }
 
-    /** Trusted-proxy entries must be IP literals; anything else is a configuration error. */
+    /** Trusted-proxy entries must be IP literals or CIDR ranges (`172.20.0.0/16`); anything else is a configuration error. */
     fun validateTrustedProxies(values: Collection<String>): Set<String> {
-        val bad = values.filter { !isIpLiteral(it) }
-        require(bad.isEmpty()) { "HOMECORE_TRUSTED_PROXIES must be IP addresses, got: ${bad.joinToString()}" }
-        return values.mapTo(LinkedHashSet()) { canonical(it) }
+        val bad = values.filter { !isIpLiteral(it) && parseCidr(it) == null }
+        require(bad.isEmpty()) { "HOMECORE_TRUSTED_PROXIES must be IP addresses or CIDR ranges, got: ${bad.joinToString()}" }
+        return values.mapTo(LinkedHashSet()) { canonicalEntry(it) }
+    }
+
+    /** An address (canonical) or a `ip/prefix` range; the range is returned with its address canonicalised. */
+    private fun canonicalEntry(value: String): String = parseCidr(value)?.let { (addr, prefix) -> canonical(addr) + "/" + prefix } ?: canonical(value)
+
+    private fun isTrusted(address: String, entries: Set<String>): Boolean {
+        if (address in entries) return true
+        if (!isIpLiteral(address)) return false
+        return entries.any { e -> '/' in e && parseCidr(e)?.let { (net, prefix) -> cidrContains(net, prefix, address) } == true }
+    }
+
+    private fun parseCidr(value: String): Pair<String, Int>? {
+        val slash = value.indexOf('/')
+        if (slash <= 0) return null
+        val addr = value.substring(0, slash)
+        val prefix = value.substring(slash + 1).toIntOrNull() ?: return null
+        if (!isIpLiteral(addr)) return null
+        val bits = InetAddress.getByName(addr).address.size * 8
+        return if (prefix in 0..bits) addr to prefix else null
+    }
+
+    private fun cidrContains(network: String, prefix: Int, address: String): Boolean {
+        val n = InetAddress.getByName(network).address
+        val a = InetAddress.getByName(address).address
+        if (n.size != a.size) return false
+        var left = prefix
+        for (i in n.indices) {
+            if (left <= 0) break
+            val mask = if (left >= 8) 0xFF else (0xFF shl (8 - left)) and 0xFF
+            if ((n[i].toInt() and mask) != (a[i].toInt() and mask)) return false
+            left -= 8
+        }
+        return true
     }
 
     private fun isLoopback(address: String): Boolean =

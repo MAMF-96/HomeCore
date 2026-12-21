@@ -166,3 +166,9 @@ See `docs/SERVER.md` → *Automations*.
 `mqtt`, `zone`, `tag`, `conversation` and real device triggers;
 `group` and `template` YAML integrations other than the helper; blueprint import by URL; YAML anchors;
 `homecore.yaml` packages; AI assist.
+
+## Phase 4 additions
+
+- Trigger `zone` (`entity_id`, `zone`, `event: enter|leave`) and condition `zone` evaluate device_tracker / person
+  positions against zones; tested with virtual time.
+- Event `script_started`, and event `mobile_app_notification_action` fired when a notification action button is pressed.

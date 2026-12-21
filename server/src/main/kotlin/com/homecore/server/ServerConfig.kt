@@ -18,7 +18,7 @@ data class ServerConfig(
     val recorderKeepDays: Int = 10,
     /** Host put into pairing QR payloads (`HOMECORE_PUBLIC_HOST`); null = the host the admin's request used. */
     val publicHost: String? = null,
-    /** Proxies whose `X-Forwarded-For` is believed (`HOMECORE_TRUSTED_PROXIES`, comma list of IPs). Loopback always is. */
+    /** Proxies whose `X-Forwarded-For` is believed (`HOMECORE_TRUSTED_PROXIES`, comma list of IPs or CIDR ranges). Loopback always is. */
     val trustedProxies: Set<String> = emptySet(),
     /** Default home location for sun triggers and the automation time zone (until changed with `config/core/update`). */
     val location: HomeLocation = HomeLocation(),

@@ -48,6 +48,11 @@ fun Phase3TabContent(vm: SmartHomeViewModel, tab: AppTab, expanded: Boolean): Bo
             val entities by hub.entities.collectAsState()
             DevToolsScreen(hub, entities, expanded)
         }
+        AppTab.SYSTEM -> {
+            val hub by c.hub.collectAsState()
+            val entities by hub.entities.collectAsState()
+            com.homecore.smarthome.ui.system.SystemScreen(hub, entities, expanded, c) { c.notifications.tryEmit(it) }
+        }
         else -> return false
     }
     return true

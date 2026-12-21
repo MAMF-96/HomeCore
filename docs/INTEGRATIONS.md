@@ -218,3 +218,9 @@ Only simulators and recorded fixtures were used (`tools/localhub-sim/fake_lan.py
 Not exercised against the real thing: Hue over real pinned TLS (CIO / OkHttp / Darwin pinning paths), real Cast devices (TLS 8009,
 LOAD flows), real Sonos players (grouping, GENA), CalDAV servers (Nextcloud, iCloud, Google) and the online Open-Meteo API. The
 Android, iOS and wasm actuals are compiled but never run.
+
+## Notify platform (Phase 4)
+
+Targets: persistent notification, mobile push (app WebSocket, no FCM/APNs), SMTP (STARTTLS, no downgrade, header
+injection rejected), generic webhook, ntfy, telegram. Tested only against in-process fakes (SMTP server, webhook), not real
+providers.

@@ -87,6 +87,7 @@ import com.homecore.smarthome.ui.settings.SettingsScreen
 import com.homecore.smarthome.ui.strings.ArStrings
 import com.homecore.smarthome.ui.strings.EnStrings
 import com.homecore.smarthome.ui.strings.LocalStrings
+import com.homecore.smarthome.ui.strings.p4
 import com.homecore.smarthome.ui.theme.HomeColors
 import com.homecore.smarthome.ui.theme.HomeCoreTheme
 import com.homecore.smarthome.ui.theme.LocalGlass
@@ -116,6 +117,7 @@ fun App(container: AppContainer) {
             LocalAppContainer provides container,
         ) {
             DashboardsAsHome(vm)
+            androidx.compose.runtime.LaunchedEffect(container) { container.startSystemServices() }
             AmbientBackground {
                 com.homecore.smarthome.ui.discovery.CameraDiscoveryEffects(container)
                 BoxWithConstraints(
@@ -146,6 +148,7 @@ private val Destinations = listOf(
     Dest(AppTab.AUTOMATIONS, Lucide.Workflow) { it.p3.automationsTitle },
     Dest(AppTab.HELPERS, Lucide.SlidersHorizontal) { it.p3.helpers },
     Dest(AppTab.DEVTOOLS, Lucide.Terminal) { it.p3.developerTools },
+    Dest(AppTab.SYSTEM, Lucide.Server) { it.p4["system"] },
     Dest(AppTab.SETTINGS, Lucide.Settings) { it.settings },
 )
 
@@ -181,6 +184,7 @@ private fun CompactShell(vm: SmartHomeViewModel, arabic: Boolean) {
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Logo(Modifier.weight(1f))
+                    com.homecore.smarthome.ui.system.NotificationBell(vm)
                     PillButton(s.commandShort(), onClick = vm::openCommand, icon = Lucide.Mic)
                 }
                 HairlineDivider()
@@ -325,7 +329,10 @@ private fun Sidebar(vm: SmartHomeViewModel, tab: AppTab, newCameras: Int) {
             }
             HairlineDivider()
             Spacer(Modifier.height(16.dp))
-            PillButton(s.commandShort(), onClick = vm::openCommand, icon = Lucide.Mic, modifier = Modifier.fillMaxWidth())
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                PillButton(s.commandShort(), onClick = vm::openCommand, icon = Lucide.Mic, modifier = Modifier.weight(1f))
+                com.homecore.smarthome.ui.system.NotificationBell(vm)
+            }
         }
         Box(Modifier.width(1.dp).fillMaxHeight().background(glass.divider))
     }
