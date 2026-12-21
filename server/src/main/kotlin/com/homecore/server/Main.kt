@@ -5,6 +5,7 @@ import com.homecore.server.auth.SetupCode
 import com.homecore.server.auth.TokenStore
 import com.homecore.server.storage.writeSecretFile
 import com.homecore.server.discovery.MdnsAdvertiser
+import com.homecore.server.homekit.HomeKitBridge
 import com.homecore.server.recorder.Recorder
 import com.homecore.server.config.IntegrationsFile
 import com.homecore.server.storage.FileKeyValueStore
@@ -76,10 +77,18 @@ fun main() {
         hub.connect()
     }
 
+    // Off until an admin enables it (`homekit/configure`); a failed start is logged, not fatal.
+    val homekit = runCatching { HomeKitBridge(config.dataDir.resolve("homekit.json"), entities, scope, mdnsEnabled = config.mdns) }
+        .onFailure { mainLog.error("HomeKit bridge unavailable: ${it.javaClass.simpleName}") }
+        .getOrNull()
+    homekit?.let { bridge ->
+        runCatching { runBlocking { bridge.startIfEnabled() } }.onFailure { mainLog.error("HomeKit bridge did not start: ${it.javaClass.simpleName}") }
+    }
+
     val ctx = ServerContext(
         entities, auth, config.locationName,
         recorder = recorder, hub = hub, automation = hub.automationSystem, port = config.port, publicHost = config.publicHost,
-        trustedProxies = config.trustedProxies, setupCode = setupCode,
+        trustedProxies = config.trustedProxies, setupCode = setupCode, homekit = homekit,
     )
     val server = embeddedServer(Netty, port = config.port, host = config.host) { homecoreModule(ctx) }
     val mdns = if (config.mdns) MdnsAdvertiser(config.locationName, config.port, ctx.version).also { it.startAsync() } else null
@@ -89,6 +98,7 @@ fun main() {
         server.stop(gracePeriodMillis = 1_000L, timeoutMillis = 5_000L)
         runBlocking { recorder?.flush() }
         recorder?.close()
+        runBlocking { homekit?.stop() }
         runBlocking { hub.disconnect() }
         http.close()
         scope.cancel()

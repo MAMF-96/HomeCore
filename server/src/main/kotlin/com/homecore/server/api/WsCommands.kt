@@ -8,6 +8,7 @@ import com.homecore.server.auth.TokenInfo
 import com.homecore.server.recorder.HistoryLimits
 import com.homecore.server.recorder.HistoryTooLargeException
 import com.homecore.smarthome.entity.StateMachine
+import com.homecore.smarthome.model.CommandFailedException
 import com.homecore.smarthome.model.IntegrationConfig
 import com.homecore.smarthome.model.SECRET_OPTION_KEYS
 import com.homecore.smarthome.model.IntegrationHealth
@@ -37,6 +38,11 @@ val ADMIN_COMMANDS = setOf(
     "homecore/integrations/remove",
     "homecore/integrations/hue_pair",
     "homecore/integrations/discover",
+    "homecore/integrations/action",
+    "homekit/status",
+    "homekit/configure",
+    "homekit/show_setup",
+    "homekit/reset_pairings",
     "homecore/users/list",
     "homecore/users/create",
 )
@@ -218,6 +224,47 @@ internal suspend fun DefaultWebSocketServerSession.handleExtendedCommand(
                 reply(WsMessages.result(id))
             }
         }
+        "homecore/integrations/action" -> {
+            val hub = ctx.hub ?: return notSupported(id)
+            val entryId = message.string("entry_id")
+            val action = message.string("action")
+            val params = message["params"] as? JsonObject ?: JsonObject(emptyMap())
+            if (entryId == null || action == null) {
+                reply(WsMessages.error(id, "invalid_format", "entry_id and action are required"))
+            } else {
+                // Admin actions (inclusion, exclusion, commissioning, ...) may take a while; answered from their own coroutine.
+                launch { replyHomekitOrError(id) { Redaction.element(hub.integrationAction(entryId, action, params)) } }
+            }
+        }
+        "homekit/status" -> {
+            val bridge = ctx.homekit ?: return notSupported(id)
+            replyHomekitOrError(id) { bridge.status() }
+        }
+        "homekit/configure" -> {
+            val bridge = ctx.homekit ?: return notSupported(id)
+            val exposed = when (val raw = message["exposed"]) {
+                null -> null
+                is JsonArray -> raw.map { (it as? JsonPrimitive)?.takeIf { p -> p.isString }?.content ?: run {
+                    reply(WsMessages.error(id, "invalid_format", "exposed must be a list of entity ids"))
+                    return true
+                } }
+                else -> {
+                    reply(WsMessages.error(id, "invalid_format", "exposed must be a list of entity ids"))
+                    return true
+                }
+            }
+            val enabled = (message["enabled"] as? JsonPrimitive)?.booleanOrNull
+            val port = (message["port"] as? JsonPrimitive)?.intOrNull
+            replyHomekitOrError(id) { bridge.configure(enabled, message.string("name"), port, exposed) }
+        }
+        "homekit/show_setup" -> {
+            val bridge = ctx.homekit ?: return notSupported(id)
+            replyHomekitOrError(id) { bridge.showSetup() }
+        }
+        "homekit/reset_pairings" -> {
+            val bridge = ctx.homekit ?: return notSupported(id)
+            replyHomekitOrError(id) { bridge.resetPairings() }
+        }
         "homecore/users/list" -> reply(WsMessages.result(id, JsonArray(ctx.auth.users().map { u ->
             buildJsonObject {
                 put("id", u.id)
@@ -256,6 +303,19 @@ internal suspend fun DefaultWebSocketServerSession.handleExtendedCommand(
         else -> return handleAutomationCommand(ctx, principal, id, type, message)
     }
     return true
+}
+
+/** Replies with [block]'s result; a rejected request answers `invalid_format` and any other failure `failed`, both redacted. */
+private suspend fun DefaultWebSocketServerSession.replyHomekitOrError(id: Long, block: suspend () -> JsonElement) {
+    try {
+        reply(WsMessages.result(id, block()))
+    } catch (e: kotlinx.coroutines.CancellationException) {
+        throw e
+    } catch (e: CommandFailedException) {
+        reply(WsMessages.error(id, "invalid_format", Redaction.string(e.message ?: "Request rejected").take(200)))
+    } catch (e: Exception) {
+        reply(WsMessages.error(id, "failed", Redaction.string(e.message ?: "Request failed").take(200)))
+    }
 }
 
 private suspend fun DefaultWebSocketServerSession.notSupported(id: Long): Boolean {

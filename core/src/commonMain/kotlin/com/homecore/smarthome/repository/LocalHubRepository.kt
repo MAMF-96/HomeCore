@@ -22,6 +22,11 @@ import com.homecore.smarthome.integration.camera.runCatchingCancellable
 import com.homecore.smarthome.integration.camera.v720.V720Integration
 import com.homecore.smarthome.integration.camera.pv.PvIntegration
 import com.homecore.smarthome.integration.calendar.CalendarIntegration
+import com.homecore.smarthome.integration.IntegrationActions
+import com.homecore.smarthome.integration.matter.MatterIntegration
+import com.homecore.smarthome.integration.zwave.ZwaveIntegration
+import com.homecore.smarthome.integration.net.JsonSocketFactory
+import com.homecore.smarthome.integration.net.KtorJsonSocketFactory
 import com.homecore.smarthome.integration.cast.CastIntegration
 import com.homecore.smarthome.integration.net.asNetHttp
 import com.homecore.smarthome.integration.net.normalizeFingerprint
@@ -40,6 +45,7 @@ import com.homecore.smarthome.integration.http.TasmotaHttpIntegration
 import com.homecore.smarthome.integration.mqtt.MqttIntegration
 import com.homecore.smarthome.model.AutomationRule
 import com.homecore.smarthome.model.CommandFailedException
+import kotlinx.serialization.json.JsonObject
 import com.homecore.smarthome.model.ConnectionState
 import com.homecore.smarthome.model.DeviceCommand
 import com.homecore.smarthome.model.DeviceOverride
@@ -246,6 +252,22 @@ class LocalHubRepository(
         active.value = false
     }
 
+    /** WebSocket factory for the device services (zwave-js-server, python-matter-server). */
+    private val sockets: JsonSocketFactory by lazy { KtorJsonSocketFactory(http) }
+
+    /** The running integration with [id], if any. */
+    fun runningIntegration(id: String): Integration? = running.value[id]
+
+    /**
+     * Runs an admin action of a running integration (Z-Wave inclusion, Matter commissioning...). Answers the action's result; a
+     * failed action is a [CommandFailedException] with a message that carries no secrets.
+     */
+    suspend fun integrationAction(id: String, action: String, params: JsonObject): JsonObject {
+        val integration = running.value[id] as? IntegrationActions ?: throw CommandFailedException("Integration $id has no admin actions")
+        if (action !in integration.actions) throw CommandFailedException("Unknown action $action for $id")
+        return integration.runAction(action, params)
+    }
+
     private fun create(c: IntegrationConfig): Integration = when (c.kind) {
         IntegrationKind.MQTT -> MqttIntegration(c, logger)
         IntegrationKind.SHELLY -> ShellyIntegration(c, logger, http)
@@ -258,6 +280,8 @@ class LocalHubRepository(
         IntegrationKind.CAST -> CastIntegration(c, logger)
         IntegrationKind.SONOS -> SonosIntegration(c, logger, http.asNetHttp())
         IntegrationKind.WEATHER -> WeatherIntegration(c, logger, http.asNetHttp(), homeLocation = { automationSystem?.location?.value?.let { l -> if (l.hasCoordinates) l.latitude!! to l.longitude!! else null } })
+        IntegrationKind.ZWAVE -> ZwaveIntegration(c, logger, sockets)
+        IntegrationKind.MATTER -> MatterIntegration(c, logger, sockets)
         IntegrationKind.CALENDAR -> CalendarIntegration(c, logger, http.asNetHttp(), zone = { automationSystem?.location?.value?.zone ?: kotlinx.datetime.TimeZone.currentSystemDefault() })
     }
 

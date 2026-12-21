@@ -100,9 +100,9 @@ Status: ✅ engine in `:core` (`automation/`, `template/`, `yaml/`), running in 
 - **M2.1** ✅ Weather (Open-Meteo) and calendar (iCal URL, CalDAV, `calendar` trigger); met.no is open. See `docs/INTEGRATIONS.md`.
 - **M2.2** ✅ Philips Hue (CLIP v2, SSE, link-button pairing, cert pin on first use). Not verified on a real bridge.
 - **M2.3** ✅ Sonos (UPnP/SOAP, polling; GENA open) and Chromecast (CASTV2 protobuf over TLS). Not verified on real devices.
-- **M2.4** Z-Wave via `zwave-js-server` WebSocket sidecar.
-- **M2.5** Matter via `python-matter-server` sidecar; phone commissioning via Google Play Services / iOS MatterSupport; native SDK later (research).
-- **M2.6** HomeKit Bridge (HAP-Java) and HomeKit Controller (HAP over IP, BouncyCastle).
+- **M2.4** ✅ Z-Wave via `zwave-js-server` WebSocket (lock domain, services, admin inclusion and exclusion). Not verified on a stick.
+- **M2.5** ✅ Matter via `python-matter-server` WebSocket (cover domain, commissioning and removal as admin actions). Not verified on a device. Phone commissioning (Google Play Services / iOS MatterSupport) is not done.
+- **M2.6** ◐ HomeKit Bridge in `:server` (HAP over IP with SRP-6a, X25519, Ed25519 and ChaCha20 from JDK primitives, admin-controlled). Not paired with Apple Home. HomeKit Controller is not done.
 - **M2.7** HA import/bridge, REST/command-line sensors, Spotify, DLNA, Tuya local, etc. Quality tier per integration.
 
 ### Phase 3: dashboards

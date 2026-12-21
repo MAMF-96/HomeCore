@@ -80,6 +80,8 @@ fun IntegrationKind.color(): Color = when (this) {
     IntegrationKind.SONOS -> HomeColors.Violet
     IntegrationKind.WEATHER -> HomeColors.Cyan
     IntegrationKind.CALENDAR -> HomeColors.Mint
+    IntegrationKind.ZWAVE -> HomeColors.Cyan
+    IntegrationKind.MATTER -> HomeColors.Violet
 }
 
 private fun IntegrationKind.icon() = when (this) {
@@ -95,6 +97,8 @@ private fun IntegrationKind.icon() = when (this) {
     IntegrationKind.SONOS -> com.homecore.smarthome.ui.theme.Lucide.Volume2
     IntegrationKind.WEATHER -> com.homecore.smarthome.ui.theme.Lucide.Sun
     IntegrationKind.CALENDAR -> com.homecore.smarthome.ui.theme.Lucide.FileCode2
+    IntegrationKind.ZWAVE -> com.homecore.smarthome.ui.theme.Lucide.Wifi
+    IntegrationKind.MATTER -> com.homecore.smarthome.ui.theme.Lucide.Server
 }
 
 /** Manage the ecosystems the standalone Local Hub talks to: add, pause, remove — with live health. */
@@ -307,6 +311,8 @@ internal fun IntegrationDialog(
                         IntegrationKind.SONOS -> if (arabic) "أدخل عنوان IP لمكبر Sonos (المنفذ 1400)." else "Enter the Sonos speaker's IP (port 1400)."
                         IntegrationKind.WEATHER -> if (arabic) "طقس Open-Meteo بدون مفتاح. اترك الإحداثيات فارغة لاستخدام موقع المنزل." else "Open-Meteo weather, no API key. Leave the coordinates empty to use the home location."
                         IntegrationKind.CALENDAR -> if (arabic) "خادم CalDAV أو رابط iCal للقراءة فقط." else "A CalDAV server or a read-only iCal (.ics) URL."
+                        IntegrationKind.ZWAVE -> if (arabic) "اتصل بخادم zwave-js-server (WebSocket، المنفذ 3000). الإضافة والاستبعاد من إجراءات المسؤول." else "Connects to a zwave-js-server (WebSocket, port 3000). Include and exclude devices from the admin actions."
+                        IntegrationKind.MATTER -> if (arabic) "اتصل بخادم python-matter-server (WebSocket، المنفذ 5580). الإضافة برمز الإعداد من إجراءات المسؤول." else "Connects to a python-matter-server (WebSocket, port 5580). Commission devices with their setup code from the admin actions."
                     },
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )

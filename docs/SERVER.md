@@ -196,7 +196,7 @@ Commands: `get_states`, `get_services`, `call_service` (`domain`, `service`, `se
 `subscribe_events` (`event_type` optional), `subscribe_entities` (`entity_ids` optional), `unsubscribe_events`
 (`subscription`, also ends `subscribe_entities`), `ping`, `get_config`, `auth/current_user`,
 `auth/long_lived_access_token`, `history/history_during_period`, `config/{area,device,entity}_registry/list`, the
-automation commands below; admin only: `homecore/integrations/list|upsert|remove|hue_pair|discover`, `homecore/users/list|create`.
+automation commands below; admin only: `homecore/integrations/list|upsert|remove|hue_pair|discover|action`, `homekit/status|configure|show_setup|reset_pairings`, `homecore/users/list|create`.
 Errors come back as `{"id":…,"type":"result","success":false,"error":{"code":"…","message":"…"}}` with codes
 `invalid_format`, `unknown_command`, `not_found`, `service_failed`, `unauthorized`, `not_supported`, `template_error`,
 `unknown_error`.
@@ -269,6 +269,23 @@ keeps the stored value (send the key as `""` to clear it). Stored secrets do not
 kind, host, port, `options.scheme`, `options.calendar_path` or the feed `url` requires the password / secret options again, and a
 stored `fingerprint` is dropped when kind, host or port change. Entries listed in `integrations.json` are re-applied at every start and override WebSocket edits of the
 same `id`.
+
+## HomeKit Bridge (admin)
+
+The HomeKit Bridge is off until an admin enables it. Its state, including the setup code, is in `data/homekit.json` (mode 0600).
+The bridge serves HAP on its own TCP port (default 51826). Nothing here is exposed to non-admins.
+
+```
+> {"id":20,"type":"homekit/configure","enabled":true,"name":"HomeCore","exposed":["light.kitchen","lock.front_door","climate.hall"]}
+> {"id":21,"type":"homekit/show_setup"}      # answers setup_code and setup_uri (X-HM://…); enter the code in Apple Home
+> {"id":22,"type":"homekit/status"}          # enabled, running, port, exposed, paired, setup_failures
+> {"id":23,"type":"homekit/reset_pairings"}  # forgets every controller and clears the failed-attempt lock
+```
+
+`configure` saves `enabled` only after the bridge started; if the port cannot be bound the previous settings stay and the call
+fails. A corrupt `homekit.json` leaves the bridge disabled and `status` carries `error` (the file is kept as `homekit.json.corrupt`).
+`reset_pairings` also closes every open HomeKit session. `configure` takes any of `enabled`, `name` (1 to 64 characters), `port` (1024 to 65535) and `exposed` (up to 150 entity ids of
+the domains switch, light, lock, cover, climate, binary_sensor and sensor). Errors are `invalid_format` and are redacted.
 
 ## REST API (`/api/`)
 

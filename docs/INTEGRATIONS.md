@@ -1,6 +1,7 @@
-# Native integrations (Phase 2a)
+# Native integrations (Phases 2a and 2b)
 
-Philips Hue, Google Cast, Sonos, Open-Meteo weather and calendars (CalDAV / iCal). They live in `:core`
+Philips Hue, Google Cast, Sonos, Open-Meteo weather and calendars (CalDAV / iCal); Z-Wave (zwave-js-server), Matter
+(python-matter-server) and the HomeKit Bridge (server only). They live in `:core`
 (`integration/hue|cast|sonos|weather|calendar|discovery|net|entity`) and run in the app's Local Hub and in `:server`. Each is an
 `EntityIntegration`: it publishes real entities and services on the entity layer, and the same devices still appear as
 `SmartDevice`s where that maps (lights, media players as switches) so the current UI keeps working. Without the entity layer
@@ -17,6 +18,8 @@ sending the marker back keeps the stored value.
 | `SONOS` | speaker IP, 1400 | none | none |
 | `WEATHER` | host is a label (`api.open-meteo.com`), 443 | none | `latitude`, `longitude` (default: home location), `units=imperial` (default metric), `interval_min` (default 15, minimum 5), `scheme=http` (self-hosted Open-Meteo / simulator) |
 | `CALENDAR` | derived from the URL | CalDAV `username` / `password` | `url` (secret), `mode=ical\|caldav`, `calendar` (CalDAV: display name when the account has several), `interval_min` (default 15, clamped to 1..1440) |
+| `ZWAVE` | 3000 | none (zwave-js-server has no auth) | `scheme` (`ws` or `wss`), `path` (default `/`) |
+| `MATTER` | 5580 | none | `scheme` (`ws` or `wss`), `path` (default `/ws`) |
 
 ## Hue
 
@@ -90,6 +93,91 @@ in automations or `return_response` over the WebSocket.
   iteration budget across all events (200 000 periods), enters rules without `COUNT` near the requested window, and keeps at most 1000
   `EXDATE` / `RDATE` values. `BYMONTH` outside 1..12, `BYMONTHDAY` outside ±1..31 and `BYDAY` ordinals outside ±1..53 skip the event.
 
+## Z-Wave (zwave-js-server)
+
+Connects to a running `zwave-js-server` (the sidecar that owns the USB stick), default `ws://host:3000`. Code:
+`integration/zwave` (`ZwaveIntegration`, `ZwaveClient`, `ZwaveProtocol`, `ZwaveEntities`) and `integration/net/JsonSocket`.
+
+- **Handshake.** The server's version message is read, the schema is negotiated (`minSchemaVersion` must be at most 40), then
+  `initialize`, `start_listening` returns the node list. Node, value and status events keep the entities current; a node
+  added or removed, or a value added or removed, triggers a full resync. Reconnects back off from 1 s to 30 s.
+- **Entities.** Multilevel switch becomes a `light` (brightness, RGB when the node has Color Switch), binary switch a `switch`,
+  door lock a `lock` (`currentMode`), thermostat mode a `climate` (setpoints 1 and 2), multilevel sensors and meters a `sensor`,
+  binary sensors (motion, door, moisture, smoke) a `binary_sensor`, battery a `sensor`. A dead node is `unavailable`.
+- **Services.** `switch`, `light`, `lock` and `climate` services (registered per integration, so a second Z-Wave integration
+  never overwrites or removes the first one's). There is no global `zwave_js.*` service. A write updates the mirrored current
+  value straight away, so the UI does not wait for the next report. Bursts of events are coalesced: structure events cause one
+  resync (250 ms debounce), value updates one entity rebuild (100 ms). Command results never wait on the event queue; when the
+  queue overflows, events are dropped and the network is re-read.
+- **Admin actions** (through `homecore/integrations/action`, admin only): `start_inclusion {dsk_pin?}`, `enter_dsk_pin {dsk_pin}`,
+  `stop_inclusion`, `start_exclusion`, `stop_exclusion`, `refresh_node {node_id}`, `set_value {node_id, command_class, endpoint?,
+  property, property_key?, value}` (only values the node dump marks writeable, of the right type) and `refresh_value` (same
+  value id, answered with `node.poll_value` for that one value). Non-admins get `unauthorized` for all of them.
+- **S2 inclusion.** `start_inclusion` uses the default strategy. The controller's `grant security classes` callback is answered by
+  granting the requested classes. For `validate dsk and enter pin`, give `dsk_pin` (the first 5 digits of the DSK printed on the
+  device) at start, or call `enter_dsk_pin` while the node waits; without a PIN the inclusion is aborted after 120 s. The PIN is
+  never logged.
+- **Not verified.** Sensor property naming, the colour property numbering and the setpoint keys follow the zwave-js command
+  classes as recalled; no real stick or node was used.
+
+**Sidecar exposure.** `zwave-js-server` and `python-matter-server` have no authentication. Bind them to localhost or to the private
+Docker network only (for example `127.0.0.1:3000:3000` and `127.0.0.1:5580:5580` in compose, or `network_mode: host` with the
+firewall closed to the LAN), and never publish their ports. Anyone who reaches them can open the locks.
+
+## Matter (python-matter-server)
+
+Connects to a `python-matter-server`, default `ws://host:5580/ws`. Code: `integration/matter` (`MatterIntegration`,
+`MatterClient`, `MatterProtocol`, `MatterEntities`). Schema 11 is the highest version accepted; a server that needs more is refused.
+
+- **Entities.** OnOff endpoints become a `switch`, or a `light` when LevelControl or ColorControl is present; DoorLock a `lock`;
+  WindowCovering a `cover` (position is 100 minus the lift percentage); Thermostat a `climate` (system mode and setpoints);
+  TemperatureMeasurement and RelativeHumidity a `sensor`; OccupancySensing a motion `binary_sensor`; BooleanState a door or window
+  `binary_sensor`; a battery PowerSource a `sensor`. Endpoint 1 keeps the plain name; other endpoints get an `-epN` suffix.
+- **Services.** Light and switch (On, Off, Toggle, level and colour temperature), lock, cover (open, close, stop, go to
+  percentage) and climate (system mode, heat and cool setpoints in centi-degrees).
+- **Locks.** `LockDoor` and `UnlockDoor` are sent with `timed_request_timeout_ms` 10000. An optional `code` (4 to 10 digits) is sent as
+  the `PINCode` octet string. Attribute bursts cause one entity rebuild per 100 ms.
+- **Admin actions:** `commission {code}` (Matter setup code, 180 s timeout) and `remove_node {node_id}`.
+- **Not verified.** The WindowCovering percent attribute and the commissioning payload are as recalled; no Matter device was used.
+
+## HomeKit Bridge (server only)
+
+Exposes chosen HomeCore entities to Apple Home over HAP (HomeKit Accessory Protocol over IP). Code:
+`server/src/main/kotlin/com/homecore/server/homekit` (`HomeKitBridge`, `HapServer`, `HapCrypto`, `Srp`, `HapFramer`, `Tlv8`,
+`HapAccessories`). The bridge is off until an admin enables it. Admin commands are in `docs/SERVER.md`.
+
+- **Pairing.** Pair-setup is SRP-6a (3072-bit group, SHA-512) with the setup code, then Ed25519 identities. Pair-verify is
+  X25519, Ed25519, HKDF-SHA512 and ChaCha20-Poly1305. Encrypted frames carry at most 1024 bytes each. Only the JDK's
+  X25519, Ed25519 and ChaCha20 are used; no HAP-Java or BouncyCastle.
+- **Accessories.** Bridge (aid 1) plus one accessory per exposed entity: `switch` (outlet/switch), `light` (On, Brightness,
+  ColorTemperature), `lock`, `cover` (window covering), `climate` (thermostat), `binary_sensor` (motion, contact) and `sensor`
+  (temperature, humidity). Hue and saturation are not exposed. Characteristic reads and writes go through the entity layer, and
+  `EVENT/1.0` pushes state changes to subscribed controllers.
+- **Session keys.** The accessory decrypts with `Control-Write-Encryption-Key` (controller to accessory) and encrypts with
+  `Control-Read-Encryption-Key` (accessory to controller), HAP R2 section 6.5.2. Bytes that arrive in the same read as the
+  pair-verify M3 are never run as requests: the connection is closed after M4.
+- **Limits.** At most 8 connections, 64 KiB request bodies, 8 KiB headers, 64 writes per request, 256 event subscriptions per
+  connection, 16 pairings and a 90 s idle timeout. A connection must finish pair-verify within 10 s; each address may hold 3
+  unverified connections (the oldest is evicted) and a full table evicts its oldest unverified connection. Only one connection
+  at a time may run pair-setup (the others get Busy). Pair-setup is refused after 100 failed proofs (including malformed SRP `A`)
+  until `homekit/reset_pairings`. Pairing comparisons are constant-time.
+- **Pairings.** Removing or resetting a pairing closes that controller's sessions, and every request re-checks the pairing. Removing
+  the last admin removes every pairing. Adding an id that exists with a different key is refused; the same key only updates
+  permissions.
+- **Writes.** Values are checked against the characteristic's format, min and max (a lock target is the integer 0 or 1 only); a
+  bad value answers HAP status -70410, an unknown characteristic -70409, a read-only one -70404. Subscribing needs an existing
+  characteristic with notification support (-70406 otherwise). Changes are pushed in batches every 100 ms.
+- **State.** `data/homekit.json` (mode 0600, written atomically: temp file, fsync, atomic move, directory fsync) holds the accessory's
+  Ed25519 keys, the setup code and setup id, the pairings and the exposed entities. The setup code is shown only to an admin
+  (`homekit/show_setup`) and is never logged. A corrupt file is copied to `homekit.json.corrupt`, the bridge stays disabled
+  (`homekit/status` carries `error`) and the file is never overwritten; fix or delete it and restart. `homekit/configure` saves
+  `enabled` only after the bridge started (a busy port leaves the old state in place). The config number wraps from 65535 to 1.
+- **mDNS.** `_hap._tcp` via JmDNS with the TXT records `c#`, `ff`, `id`, `md`, `pv`, `s#`, `sf`, `ci` and `sh`.
+- **Not done.** HomeKit Controller (the reverse direction), Hue and saturation, and camera or media accessories.
+- **Not verified.** Not paired with Apple Home or any other controller. The SRP and pair-verify flows are tested against an
+  in-process controller client built from the same spec, so they check self-consistency, not interoperability. The `X-HM://`
+  setup URI bit layout is from the HAP spec as recalled and is untested.
+
 ## Discovery
 
 `NativeDiscovery` (in `LocalHubRepository.discover()` and the `NetworkDeviceScanner`): mDNS `_hue._tcp` and `_googlecast._tcp`
@@ -122,6 +210,9 @@ through `SystemNotifier`. Server: `homecore/integrations/discover`.
   `/private-<token>/` iCal paths. `media_content_id` and `entity_picture` attributes carry no query string.
 
 ## Not verified on real hardware
+
+Z-Wave, Matter and the HomeKit Bridge (Phase 2b) were tested only against in-process fakes and recorded frames; see each section
+above for what is still open.
 
 Only simulators and recorded fixtures were used (`tools/localhub-sim/fake_lan.py`: Hue bridge over HTTP, Sonos SOAP, Open-Meteo, iCal).
 Not exercised against the real thing: Hue over real pinned TLS (CIO / OkHttp / Darwin pinning paths), real Cast devices (TLS 8009,

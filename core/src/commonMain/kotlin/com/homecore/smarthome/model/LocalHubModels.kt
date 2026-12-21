@@ -24,6 +24,10 @@ enum class IntegrationKind(val label: String, val labelAr: String, val defaultPo
     WEATHER("Weather (Open-Meteo)", "الطقس (Open-Meteo)", 443, "Current weather and forecasts, no API key", "api.open-meteo.com"),
     /** Calendar: CalDAV (PROPFIND / REPORT) or a read-only iCal URL. */
     CALENDAR("Calendar", "التقويم", 443, "CalDAV server or iCal (.ics) URL"),
+    /** Z-Wave network through a zwave-js-server sidecar (WebSocket, `ws://host:3000`). Inclusion / exclusion are admin actions. */
+    ZWAVE("Z-Wave (zwave-js)", "زي-واف (zwave-js)", 3000, "Z-Wave network via zwave-js-server: switches, dimmers, locks, thermostats, sensors"),
+    /** Matter fabric through a python-matter-server sidecar (WebSocket, `ws://host:5580/ws`). Commissioning is an admin action. */
+    MATTER("Matter", "ماتر", 5580, "Matter devices via python-matter-server: lights, plugs, locks, blinds, thermostats, sensors"),
 }
 
 /** How the camera integration finds the video: AUTO tries ONVIF, then common MJPEG/snapshot paths, then RTSP. */

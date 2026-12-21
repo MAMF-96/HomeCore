@@ -7,6 +7,7 @@ import com.homecore.server.auth.RateLimiter
 import com.homecore.server.auth.SetupCode
 import com.homecore.server.auth.TokenStore
 import com.homecore.server.discovery.LanAddress
+import com.homecore.server.homekit.HomeKitBridge
 import com.homecore.server.recorder.Recorder
 import com.homecore.smarthome.automation.AutomationSystem
 import com.homecore.smarthome.repository.LocalHubRepository
@@ -56,6 +57,8 @@ class ServerContext(
     val setupCode: SetupCode? = null,
     /** How often an open WebSocket session re-checks its token (and the user behind it). */
     val sessionRecheckMillis: Long = 60_000,
+    /** The HomeKit bridge, driven by the admin HomeKit commands; null when the server runs without one (tests). */
+    val homekit: HomeKitBridge? = null,
 ) {
     /** Owner tokens of M0.3 (`server.tokens.json`); they keep working as the owner. */
     val tokens: TokenStore get() = auth.legacyTokens

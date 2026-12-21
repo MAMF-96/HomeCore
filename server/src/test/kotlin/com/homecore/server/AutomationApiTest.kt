@@ -157,6 +157,27 @@ class AutomationApiTest {
     }
 
     @Test
+    fun integrationActionsAndHomekitAdminCommandsDenyNonAdmins() = serverTest { _ ->
+        val token = ownerToken()
+        val ws = createClient { install(ClientWebSockets) }
+        ws.webSocket("/api/websocket") {
+            assertTrue(authenticate(token))
+            assertTrue(cmd("homecore/users/create") { put("username", "carol"); put("password", "carol password"); put("role", "user") }.success())
+        }
+        val carol = client.passwordLogin("carol", "carol password").str("access_token")!!
+        ws.webSocket("/api/websocket") {
+            assertTrue(authenticate(carol))
+            // Inclusion, raw Z-Wave value writes, Matter commissioning and the HomeKit bridge are admin-only.
+            for (action in listOf("start_inclusion", "set_value", "refresh_value")) {
+                assertEquals("unauthorized", cmd("homecore/integrations/action") { put("entry_id", "zw"); put("action", action); put("params", buildJsonObject { put("node_id", 2) }) }.errorCode(), action)
+            }
+            assertEquals("unauthorized", cmd("homekit/configure") { put("enabled", true) }.errorCode())
+            assertEquals("unauthorized", cmd("homekit/show_setup").errorCode())
+            assertEquals("unauthorized", cmd("homekit/reset_pairings").errorCode())
+        }
+    }
+
+    @Test
     fun writesNeedAdminAndReadsDoNot() = serverTest { _ ->
         val token = ownerToken()
         val ws = createClient { install(ClientWebSockets) }
