@@ -153,7 +153,9 @@ run on this engine; the old `AutomationEngine` keeps running only without the en
 entities through the registry (re-converted when the registry changes); a device command becomes the equivalent
 service call, or `homecore.device_command` while the device is unknown; app scenes become `scene.*` entities
 (`homecore.run_scene` as fallback). Automations created through the API appear in the app's list as read-only rules
-(toggle, run and delete work). The app's editor is unchanged; a visual editor for HA configs is Phase 3.
+(toggle, run and delete work). The app's old rule editor is unchanged; HA configs are edited in the Automations tab (see `docs/DASHBOARDS.md`):
+block editor for every trigger / condition / action type, nested blocks, YAML, blueprints with input forms, scene
+capture, trace timeline. Without a server or the Local Hub entity layer these run on the app's own workspace.
 
 ## Server API
 
@@ -162,5 +164,5 @@ See `docs/SERVER.md` → *Automations*.
 ## Not implemented yet
 
 `mqtt`, `zone`, `tag`, `conversation` and real device triggers;
-`group` and `template` YAML integrations other than the helper; blueprint import by URL and input forms; YAML anchors;
-`homecore.yaml` packages; the trace viewer and visual editor (Phase 3); AI assist.
+`group` and `template` YAML integrations other than the helper; blueprint import by URL; YAML anchors;
+`homecore.yaml` packages; AI assist.

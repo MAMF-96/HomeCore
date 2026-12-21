@@ -109,6 +109,10 @@ Status: ✅ engine in `:core` (`automation/`, `template/`, `yaml/`), running in 
 - **M3.1** Dashboard model (views/cards JSON) + Compose `CardRegistry` (entity, entities, button, light, thermostat, gauge, glance, history/statistics graph, map, picture-elements, camera, media, alarm, weather, calendar, markdown, conditional, stacks, grid, tile, energy, logbook, webview on native).
 - **M3.2** Card editor (drag & drop, schema forms, live preview, YAML, undo).
 - **M3.3** Themes, kiosk/wall-panel mode, per-device dashboards.
+- **Status**: M3.1 and M3.2 done for 20 card types (see `docs/DASHBOARDS.md`): model, HA YAML/JSON import/export,
+  schemas and validation, default dashboard by area/domain, `lovelace/*` WebSocket commands with admin and per-user
+  rules, the app's dashboards with edit mode, and visual editors for automations / scripts / scenes / blueprints,
+  helpers, traces and developer tools. Open: the remaining card types, M3.3.
 
 ### Phase 4: system
 - **M4.1** Users/roles/ACL UI, audit log, TOTP.

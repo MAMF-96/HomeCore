@@ -192,7 +192,10 @@ class AutomationApiTest {
             assertEquals("unauthorized", cmd("config/automation/config/set") { put("automation_id", "b"); put("config", goAutomation) }.errorCode())
             assertEquals("unauthorized", cmd("config/automation/config/delete") { put("automation_id", "a") }.errorCode())
             assertEquals("unauthorized", cmd("input_boolean/create") { put("name", "x") }.errorCode())
-            assertEquals("unauthorized", cmd("render_template") { put("template", "{{ 1 }}") }.errorCode())
+            // Rendering is open to every user, but rate-limited per connection: a burst is cut short.
+            assertTrue(cmd("render_template") { put("template", "{{ 1 }}") }.success())
+            val burst = (1..60).map { cmd("render_template") { put("template", "{{ 1 }}") } }
+            assertTrue(burst.any { it.errorCode() == "rate_limited" }, "no render was rate-limited")
             assertEquals("unauthorized", cmd("automation/reload").errorCode())
             // Configs and traces show the home's actions and data: admin only, for WS and REST alike.
             assertEquals("unauthorized", cmd("config/automation/config/get") { put("automation_id", "a") }.errorCode())

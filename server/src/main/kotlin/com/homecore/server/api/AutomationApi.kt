@@ -66,14 +66,21 @@ object AutomationApi {
         "config/script/config/set", "config/script/config/delete", "script/reload",
         "config/scene/config/set", "config/scene/config/delete", "scene/reload",
         "blueprint/import", "blueprint/save", "blueprint/delete",
-        "render_template", "config/core/update",
+        "config/core/update",
     )
+
+    /**
+     * Renders a template without changing anything: open to every user (the cards of a dashboard render their markdown
+     * through it), limited to [RENDER_PER_SECOND] per connection, and run in the same sandbox as the automations.
+     */
+    const val RENDER_PER_SECOND = 10
+    const val RENDER_COMMAND = "render_template"
 
     private val HELPER_OPS = setOf("list", "create", "update", "delete")
 
     /** True for every command type this API answers (helpers included, given the running [system]). */
     fun handles(type: String, system: AutomationSystem?): Boolean =
-        type in READ_COMMANDS || type in ADMIN_READ_COMMANDS || type in WRITE_COMMANDS || helperCommand(type, system) != null
+        type in READ_COMMANDS || type == RENDER_COMMAND || type in ADMIN_READ_COMMANDS || type in WRITE_COMMANDS || helperCommand(type, system) != null
 
     fun isAdminOnly(type: String): Boolean =
         type in WRITE_COMMANDS || type in ADMIN_READ_COMMANDS ||
@@ -264,6 +271,24 @@ class ApiError(val code: String, message: String) : Exception(message)
 private fun JsonObject.str(k: String) = (this[k] as? JsonPrimitive)?.takeIf { it.isString }?.content
 private fun JsonObject.req(k: String) = str(k)?.takeIf { it.isNotBlank() } ?: throw ApiError("invalid_format", "$k is required")
 
+/** Token bucket of one connection ([AutomationApi.RENDER_PER_SECOND] renders a second, bursts of the same size). */
+internal class RenderBucket(private val perSecond: Int = AutomationApi.RENDER_PER_SECOND) {
+    private var tokens = perSecond.toDouble()
+    private var last = System.nanoTime()
+
+    @Synchronized
+    fun tryTake(now: Long = System.nanoTime()): Boolean {
+        tokens = minOf(perSecond.toDouble(), tokens + (now - last) / 1e9 * perSecond)
+        last = now
+        if (tokens < 1.0) return false
+        tokens -= 1.0
+        return true
+    }
+}
+
+/** One bucket per WebSocket session (a connection); dropped with the session. */
+private val renderBuckets = java.util.Collections.synchronizedMap(java.util.WeakHashMap<DefaultWebSocketServerSession, RenderBucket>())
+
 /** WebSocket side: answers an automation command, enforcing admin for writes. False when [type] is not ours. */
 internal suspend fun DefaultWebSocketServerSession.handleAutomationCommand(
     ctx: ServerContext,
@@ -277,6 +302,13 @@ internal suspend fun DefaultWebSocketServerSession.handleAutomationCommand(
     if (AutomationApi.isAdminOnly(type) && !principal.isAdmin) {
         reply(WsMessages.error(id, "unauthorized", "Admin access required"))
         return true
+    }
+    if (type == AutomationApi.RENDER_COMMAND && !principal.isAdmin) {
+        val bucket = renderBuckets.getOrPut(this) { RenderBucket() }
+        if (!bucket.tryTake()) {
+            reply(WsMessages.error(id, "rate_limited", "Too many template renders; slow down"))
+            return true
+        }
     }
     if (sys == null) {
         reply(WsMessages.error(id, "not_supported", "Automations are not available on this server"))

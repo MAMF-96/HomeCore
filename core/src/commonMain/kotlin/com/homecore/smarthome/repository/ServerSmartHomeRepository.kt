@@ -36,11 +36,14 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.buffer
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
@@ -108,6 +111,41 @@ class ServerSmartHomeRepository(
     private val pending = HashMap<Long, CompletableDeferred<JsonElement>>()
     private var nextId = 1L
     private var registryRefresh: Job? = null
+    private val eventListeners = HashMap<Long, EventSubscriber>()
+
+    /** A live `subscribe_events` listener: [onEvent] gets each event, [onClose] ends the subscriber's flow. */
+    private class EventSubscriber(val onEvent: (JsonObject) -> Unit, val onClose: () -> Unit)
+
+    /** Live server connection, for the config screens ([com.homecore.smarthome.hub.ServerHubApi]). */
+    val isConnected: Boolean get() = requests != null
+
+    private val _sessionEpoch = MutableStateFlow(0L)
+    /** Incremented on every successful authentication: a new session (reconnect, or another user's token). */
+    val sessionEpoch: Long get() = _sessionEpoch.value
+
+    /** Sends one WebSocket command and returns its `result` (throws with the server's message on failure). */
+    suspend fun command(type: String, body: JsonObject = JsonObject(emptyMap())): JsonElement =
+        request(type) { body.forEach { (k, v) -> if (k != "id" && k != "type") put(k, v) } }
+
+    /**
+     * `subscribe_events` ([eventType] null = all) for as long as the flow is collected. The flow completes when the
+     * connection drops (the server forgets the subscription); collect again after reconnecting to resubscribe.
+     * Events are buffered up to [EVENT_BUFFER]; beyond that the oldest are dropped rather than blocking the socket.
+     */
+    fun subscribeEvents(eventType: String?): Flow<JsonObject> = kotlinx.coroutines.flow.callbackFlow {
+        var subId: Long? = null
+        request("subscribe_events", onId = { id ->
+            subId = id
+            eventListeners[id] = EventSubscriber(onEvent = { ev -> trySend(ev) }, onClose = { close() })
+        }) { if (eventType != null) put("event_type", eventType) }
+        awaitClose {
+            val id = subId ?: return@awaitClose
+            scope.launch {
+                lock.withLock { eventListeners.remove(id) }
+                runCatching { request("unsubscribe_events") { put("subscription", id) } }
+            }
+        }
+    }.buffer(EVENT_BUFFER, BufferOverflow.DROP_OLDEST)
 
     override suspend fun connect() {
         sessionJob?.cancel()
@@ -146,7 +184,10 @@ class ServerSmartHomeRepository(
                             when (msg.str("type")) {
                                 "auth_required" -> out.send(buildJsonObject { put("type", "auth"); put("access_token", cfg.apiToken) }.toString())
                                 "auth_ok" -> {
-                                    lock.withLock { this@ServerSmartHomeRepository.requests = out }
+                                    lock.withLock {
+                                        this@ServerSmartHomeRepository.requests = out
+                                        _sessionEpoch.value = _sessionEpoch.value + 1
+                                    }
                                     backoff = initialBackoffMs
                                     launch { initialSync() }
                                 }
@@ -158,10 +199,15 @@ class ServerSmartHomeRepository(
                                         deferred.complete(msg["result"] ?: JsonNull)
                                     } else {
                                         val error = msg["error"] as? JsonObject
-                                        deferred.completeExceptionally(CommandFailedException(error?.str("message") ?: "Server error"))
+                                        deferred.completeExceptionally(CommandFailedException(error?.str("message") ?: "Server error", error?.str("code")))
                                     }
                                 }
-                                "event" -> (msg["event"] as? JsonObject)?.let(::onEntityEvent)
+                                "event" -> {
+                                    val subId = (msg["id"] as? JsonPrimitive)?.longOrNull
+                                    val ev = msg["event"] as? JsonObject ?: continue
+                                    val listener = subId?.let { lock.withLock { eventListeners[it] } }
+                                    if (listener != null) listener.onEvent(ev) else onEntityEvent(ev)
+                                }
                             }
                         }
                     } finally {
@@ -234,12 +280,13 @@ class ServerSmartHomeRepository(
         _devices.value = EntityToSmartDevice.project(_entities.value, registryEntities.value, registryDevices.value)
     }
 
-    private suspend fun request(type: String, body: JsonObjectBuilder.() -> Unit = {}): JsonElement {
+    private suspend fun request(type: String, onId: ((Long) -> Unit)? = null, body: JsonObjectBuilder.() -> Unit = {}): JsonElement {
         val deferred = CompletableDeferred<JsonElement>()
         val (out, id) = lock.withLock {
             val out = requests ?: throw CommandFailedException("Not connected to the HomeCore server")
             val id = nextId++
             pending[id] = deferred
+            onId?.invoke(id)
             out to id
         }
         try {
@@ -251,9 +298,12 @@ class ServerSmartHomeRepository(
         }
     }
 
+    /** Fails the requests in flight and closes the event subscriptions: the server's subscriptions die with the session. */
     private suspend fun failPending(reason: String) = lock.withLock {
         pending.values.forEach { it.completeExceptionally(CommandFailedException(reason)) }
         pending.clear()
+        eventListeners.values.forEach { it.onClose() }
+        eventListeners.clear()
     }
 
     // ------------------------------------------------------------------ SmartHomeRepository
@@ -309,6 +359,9 @@ class ServerSmartHomeRepository(
                     else -> throw CommandFailedException(body?.str("message") ?: "Pairing failed (HTTP ${response.status.value})")
                 }
             }
+
+        /** Buffered events per `subscribe_events` collector (oldest dropped beyond it). */
+        const val EVENT_BUFFER = 1024
 
         private fun JsonObject.str(k: String): String? = (this[k] as? JsonPrimitive)?.takeIf { it.isString }?.content
 

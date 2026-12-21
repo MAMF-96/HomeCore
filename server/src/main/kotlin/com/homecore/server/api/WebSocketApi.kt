@@ -184,7 +184,7 @@ private suspend fun DefaultWebSocketServerSession.handleCommand(
             "get_services" -> reply(WsMessages.result(id, servicesJson(ctx.entities.services.services.value)))
             "get_config" -> reply(WsMessages.result(id, configJson(ctx)))
             "call_service" -> callServiceAsync(ctx, id, message, calls)
-            "subscribe_events" -> subscribe(ctx, id, message, subscriptions)
+            "subscribe_events" -> subscribe(ctx, principal, id, message, subscriptions)
             "unsubscribe_events" -> unsubscribe(id, message, subscriptions)
             "subscribe_entities" -> subscribeEntities(ctx, id, message, subscriptions)
             else -> if (!handleExtendedCommand(ctx, principal, id, type.orEmpty(), message)) reply(WsMessages.error(id, "unknown_command", "Unknown command ${type.orEmpty().take(64)}"))
@@ -321,13 +321,24 @@ private suspend fun DefaultWebSocketServerSession.callService(ctx: ServerContext
     )
 }
 
+/**
+ * Event types a non-admin may subscribe to. Everything else (service calls, state writes, custom events) reveals what
+ * the admins do, so it needs an admin.
+ */
+internal val NON_ADMIN_EVENT_TYPES = setOf("state_changed", "automation_triggered")
+
 private suspend fun DefaultWebSocketServerSession.subscribe(
     ctx: ServerContext,
+    principal: Principal,
     id: Long,
     message: JsonObject,
     subscriptions: ConcurrentHashMap<Long, Job>,
 ) {
     val eventType = message.string("event_type")
+    if (!principal.isAdmin && eventType != null && eventType !in NON_ADMIN_EVENT_TYPES) {
+        reply(WsMessages.error(id, "unauthorized", "Admin access required for the event type $eventType"))
+        return
+    }
     if (!subscriptions.containsKey(id) && subscriptions.size >= MAX_SUBSCRIPTIONS_PER_CONNECTION) {
         reply(WsMessages.error(id, "too_many_subscriptions", "At most $MAX_SUBSCRIPTIONS_PER_CONNECTION subscriptions per connection"))
         return
@@ -335,7 +346,8 @@ private suspend fun DefaultWebSocketServerSession.subscribe(
     // UNDISPATCHED: the subscription is live before the result goes out, so no event after the result is missed.
     val job = launch(start = CoroutineStart.UNDISPATCHED) {
         ctx.entities.bus.events.collect { event ->
-            if (eventType == null || event.type == eventType) reply(WsMessages.event(id, event))
+            val allowed = principal.isAdmin || event.type in NON_ADMIN_EVENT_TYPES
+            if (allowed && (eventType == null || event.type == eventType)) reply(WsMessages.event(id, event))
         }
     }
     subscriptions.put(id, job)?.cancel()

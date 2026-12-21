@@ -46,6 +46,8 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -69,6 +71,7 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.homecore.smarthome.di.AppContainer
 import com.homecore.smarthome.presentation.AppTab
+import com.homecore.smarthome.ui.strings.p3
 import com.homecore.smarthome.presentation.SmartHomeViewModel
 import com.homecore.smarthome.ui.cameras.CamerasScreen
 import com.homecore.smarthome.ui.command.CommandPalette
@@ -110,7 +113,9 @@ fun App(container: AppContainer) {
             LocalGlass provides glassStyle(dark),
             LocalContentColor provides MaterialTheme.colorScheme.onBackground,
             com.homecore.smarthome.ui.camera.LocalCameraHttpClient provides container.lanHttpClient,
+            LocalAppContainer provides container,
         ) {
+            DashboardsAsHome(vm)
             AmbientBackground {
                 com.homecore.smarthome.ui.discovery.CameraDiscoveryEffects(container)
                 BoxWithConstraints(
@@ -133,12 +138,19 @@ fun App(container: AppContainer) {
 private data class Dest(val tab: AppTab, val icon: ImageVector, val label: (com.homecore.smarthome.ui.strings.Strings) -> String)
 
 private val Destinations = listOf(
+    Dest(AppTab.DASHBOARDS, Lucide.LayoutDashboard) { it.p3.dashboards },
     Dest(AppTab.HOME, Lucide.House) { it.home },
     Dest(AppTab.CAMERAS, Lucide.Video) { if (it === ArStrings) "الكاميرات" else "Cameras" },
     Dest(AppTab.SCENES, Lucide.Sparkles) { it.scenes },
     Dest(AppTab.DEVICES, Lucide.Radar) { it.devices },
+    Dest(AppTab.AUTOMATIONS, Lucide.Workflow) { it.p3.automationsTitle },
+    Dest(AppTab.HELPERS, Lucide.SlidersHorizontal) { it.p3.helpers },
+    Dest(AppTab.DEVTOOLS, Lucide.Terminal) { it.p3.developerTools },
     Dest(AppTab.SETTINGS, Lucide.Settings) { it.settings },
 )
+
+/** Phones: these sit in the bottom bar, the rest under "More". */
+private val CompactTabs = setOf(AppTab.DASHBOARDS, AppTab.HOME, AppTab.CAMERAS, AppTab.AUTOMATIONS)
 
 private fun SmartHomeViewModel.openCommand() {
     openPalette()
@@ -178,7 +190,7 @@ private fun CompactShell(vm: SmartHomeViewModel, arabic: Boolean) {
             Column(Modifier.background(LocalGlass.current.fillStrong)) {
                 HairlineDivider()
                 Row(Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 4.dp, vertical = 8.dp)) {
-                    Destinations.forEach { d ->
+                    Destinations.filter { it.tab in CompactTabs }.forEach { d ->
                         val sel = tab == d.tab
                         val color = if (sel) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
                         Column(
@@ -195,6 +207,7 @@ private fun CompactShell(vm: SmartHomeViewModel, arabic: Boolean) {
                             Text(d.label(s), fontSize = 11.sp, fontWeight = FontWeight.Medium, color = color, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                     }
+                    MoreTab(vm, tab, Modifier.weight(1f))
                 }
             }
         },
@@ -321,12 +334,13 @@ private fun Sidebar(vm: SmartHomeViewModel, tab: AppTab, newCameras: Int) {
 @Composable
 private fun TabContent(vm: SmartHomeViewModel, tab: AppTab, arabic: Boolean, expanded: Boolean) {
     AnimatedContent(tab, transitionSpec = { fadeIn() togetherWith fadeOut() }) { t ->
-        when (t) {
+        if (!Phase3TabContent(vm, t, expanded)) when (t) {
             AppTab.HOME -> HomeScreen(vm, arabic, expanded, vm.voiceInput.isSupported)
             AppTab.CAMERAS -> CamerasScreen(vm, arabic, expanded)
             AppTab.SCENES -> ScenesScreen(vm, arabic, expanded)
             AppTab.DEVICES -> DiscoveryScreen(vm, arabic)
             AppTab.SETTINGS -> SettingsScreen(vm, arabic)
+            else -> {}
         }
     }
 }
@@ -385,4 +399,31 @@ private fun HomeSnackbarHost(host: SnackbarHostState) {
 @Composable
 private fun Messages(vm: SmartHomeViewModel, host: SnackbarHostState) {
     LaunchedEffect(vm) { vm.messages.collect { host.showSnackbar(it.text) } }
+}
+
+/** Phones: the tabs that do not fit the bottom bar. */
+@Composable
+private fun MoreTab(vm: SmartHomeViewModel, tab: AppTab, modifier: Modifier) {
+    val s = LocalStrings.current
+    var open by remember { mutableStateOf(false) }
+    val sel = tab !in CompactTabs
+    val color = if (sel) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+    Box(modifier) {
+        Column(
+            Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).clickable { open = true }.padding(vertical = 4.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Icon(Lucide.Ellipsis, null, tint = color, modifier = Modifier.size(20.dp))
+            Text(s.p3.more, fontSize = 11.sp, fontWeight = FontWeight.Medium, color = color, maxLines = 1)
+        }
+        androidx.compose.material3.DropdownMenu(open, { open = false }) {
+            Destinations.filter { it.tab !in CompactTabs }.forEach { d ->
+                androidx.compose.material3.DropdownMenuItem(
+                    text = { Text(d.label(s)) }, onClick = { open = false; vm.selectTab(d.tab) },
+                    leadingIcon = { Icon(d.icon, null, Modifier.size(18.dp)) },
+                )
+            }
+        }
+    }
 }

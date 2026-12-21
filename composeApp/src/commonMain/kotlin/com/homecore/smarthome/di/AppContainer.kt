@@ -11,6 +11,7 @@ import com.homecore.smarthome.repository.LiveSmartHomeRepository
 import com.homecore.smarthome.repository.MockSmartHomeRepository
 import com.homecore.smarthome.storage.PreferencesStorage
 import com.homecore.smarthome.storage.SettingsPreferencesStorage
+import com.homecore.smarthome.storage.asKeyValueStore
 import com.homecore.smarthome.voice.AssistantIntegrations
 import com.homecore.smarthome.voice.VoiceAssistantAdapter
 import com.homecore.smarthome.voice.VoiceCommandHandler
@@ -20,6 +21,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 
@@ -118,4 +120,53 @@ class AppContainer(
     val assistantIntegrations = AssistantIntegrations(
         appScope, repository, preferences, voiceAssistantAdapter, logger, httpClient, platform.assistantIntents,
     )
+
+    // ------------------------------------------------------------------ Phase 3: dashboards, editors, developer tools
+
+    /** The app's own entity layer for backends without one (see [com.homecore.smarthome.hub.AppWorkspace]). */
+    val workspace by lazy {
+        com.homecore.smarthome.hub.AppWorkspace(
+            scope = appScope,
+            store = preferences.asKeyValueStore(),
+            devices = repository.devices,
+            send = { repository.sendCommand(it) },
+            notify = { notifications.tryEmit(it) },
+        )
+    }
+    private val localHubDashboards by lazy {
+        com.homecore.smarthome.dashboard.DashboardStore(
+            com.homecore.smarthome.hub.PrefixedKeyValueStore(preferences.asKeyValueStore(), "localhub."),
+        )
+    }
+
+    private val serverHubApi by lazy { com.homecore.smarthome.hub.ServerHubApi(serverRepository) }
+    private var localHubApiCache: Pair<com.homecore.smarthome.entity.EntityRuntime, com.homecore.smarthome.hub.LocalHubApi>? = null
+
+    /**
+     * What the active backend offers to the dashboard / automation / helper / developer-tools screens.
+     * The app workspace runs only while it is the active hub; other hubs stop it. Each hub is one cached instance.
+     */
+    fun hubFor(backend: BackendType, mock: Boolean): com.homecore.smarthome.hub.HubApi {
+        if (!mock && backend == BackendType.HOMECORE_SERVER) {
+            workspace.stop()
+            return serverHubApi
+        }
+        val rt = localHubRepository.entityRuntime
+        if (!mock && backend == BackendType.LOCAL_HUB && rt != null) {
+            workspace.stop()
+            localHubApiCache?.takeIf { it.first === rt }?.let { return it.second }
+            val api = com.homecore.smarthome.hub.LocalHubApi(rt, localHubRepository.automationSystem, localHubDashboards)
+            localHubApiCache = rt to api
+            return api
+        }
+        workspace.start()
+        return workspace.api
+    }
+
+    val hub: kotlinx.coroutines.flow.StateFlow<com.homecore.smarthome.hub.HubApi> by lazy {
+        combine(preferences.hubConfig, preferences.isMockModeEnabled) { cfg, mock -> cfg.backend to mock }
+            .distinctUntilChanged()
+            .map { (backend, mock) -> hubFor(backend, mock) }
+            .stateIn(appScope, SharingStarted.Eagerly, hubFor(preferences.hubConfig.value.backend, preferences.isMockModeEnabled.value))
+    }
 }

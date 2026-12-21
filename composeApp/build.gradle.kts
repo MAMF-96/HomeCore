@@ -106,6 +106,14 @@ kotlin {
             // mDNS browse for HomeCore servers (`_homecore._tcp`).
             implementation(libs.jmdns)
         }
+        val desktopTest by getting {
+            dependencies {
+                // Compose UI tests (runComposeUiTest) on the desktop target.
+                @OptIn(org.jetbrains.compose.ExperimentalComposeLibrary::class)
+                implementation(compose.uiTest)
+                implementation(compose.desktop.currentOs)
+            }
+        }
     }
 }
 

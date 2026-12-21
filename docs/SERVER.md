@@ -193,7 +193,7 @@ replies `auth_ok` or `auth_invalid` and closes on failure.
 ```
 
 Commands: `get_states`, `get_services`, `call_service` (`domain`, `service`, `service_data`, `target`),
-`subscribe_events` (`event_type` optional), `subscribe_entities` (`entity_ids` optional), `unsubscribe_events`
+`subscribe_events` (`event_type` optional; non-admins may subscribe to `state_changed` and `automation_triggered` only, other types answer `unauthorized`), `subscribe_entities` (`entity_ids` optional), `unsubscribe_events`
 (`subscription`, also ends `subscribe_entities`), `ping`, `get_config`, `auth/current_user`,
 `auth/long_lived_access_token`, `history/history_during_period`, `config/{area,device,entity}_registry/list`, the
 automation commands below; admin only: `homecore/integrations/list|upsert|remove|hue_pair|discover|action`, `homekit/status|configure|show_setup|reset_pairings`, `homecore/users/list|create`.
@@ -212,7 +212,7 @@ the app uses to rebuild its device cards.
 
 The engine and the config format are described in `docs/AUTOMATIONS.md`. Lists and helper reads are open to every
 user; configs and traces (`*/config/get`, `automation/config`, `script/config`, `trace/*`) show the home's actions and
-data, so they need an admin too. Writes, reloads, `render_template` and `config/core/update` need an admin
+data, so they need an admin too. Writes, reloads and `config/core/update` need an admin; `render_template` is open to every user (see below)
 (`unauthorized` otherwise). Trace output is run through the credential redaction.
 
 ```text
@@ -236,7 +236,7 @@ data, so they need an admin too. Writes, reloads, `render_template` and `config/
 | `config/scene/config/get\|set\|delete`, `config/scene/list`, `scene/reload`, `scene/capture` (`entity_ids`) | `scene/capture` returns the current states in scene format |
 | `blueprint/list` (`domain`), `blueprint/import` (`yaml`, `path`, `overwrite`), `blueprint/save`, `blueprint/delete` | no URL import; a blueprint in use cannot be deleted |
 | `<type>/list\|create\|update\|delete` for `input_boolean`, `input_number`, `input_select`, `input_text`, `input_datetime`, `input_button`, `counter`, `timer`, `schedule`, `template`, `utility_meter`, `derivative`, `min_max`, `threshold` | `update`/`delete` take `<type>_id` |
-| `render_template` (`template`, `variables`) | one-shot answer (no subscription) |
+| `render_template` (`template`, `variables`) | any user; one-shot answer (no subscription). Non-admins get 10 renders a second per connection, then `rate_limited` |
 | `config/core/update` (`latitude`, `longitude`, `elevation`, `time_zone`), `homecore/automation/location` | persisted; sun triggers are re-armed |
 
 REST, as in HA: `GET|POST|DELETE /api/config/{automation,script,scene}/config/{id}` (all need an admin).
@@ -245,6 +245,12 @@ REST, as in HA: `GET|POST|DELETE /api/config/{automation,script,scene}/config/{i
 answers `200` so ids cannot be probed; triggers with `local_only: true` (the default) only fire for LAN requests. A direct
 peer is judged by its own address. A request from loopback or a `HOMECORE_TRUSTED_PROXIES` proxy is local only when its
 `X-Forwarded-For` header is present, well formed, and names a LAN client; a missing or malformed header is not local.
+
+### Dashboards and developer tools
+
+`lovelace/dashboards/list|create|update|delete`, `lovelace/config`, `lovelace/config/save|delete`, `fire_event` and
+`homecore/states/set`: see `docs/DASHBOARDS.md` for who may call what. Users who are not admins can create personal
+dashboards (`personal: true`, at most 20) and edit only those. A personal dashboard is stored under a unique url_path (the requested one plus `-` and 8 random characters; the reply carries the one to use), its config is at most 1 MB and all of a user's personal configs together at most 5 MB.
 
 ### Integrations from the WebSocket (admin)
 
@@ -317,8 +323,8 @@ the value `REDACTED`. Integration configs (with passwords) are never exposed by 
 Settings → Hub → **HomeCore Server**: enter host and port (desktop can also search the LAN over mDNS), then either type
 the pairing code / paste the `homecore://pair?…` text and press **Pair**, or paste a long-lived token and **Save**. The
 app (`ServerSmartHomeRepository` in `:core`) authenticates on `/api/websocket`, reads the registries, follows
-`subscribe_entities` and sends commands as `call_service`; it reconnects with back-off (1 s to 30 s). Scenes and
-automations are not edited from the app in this mode yet, and cameras whose URLs need credentials do not play
+`subscribe_entities` and sends commands as `call_service`; it reconnects with back-off (1 s to 30 s). Dashboards, automations, scripts, scenes,
+helpers and developer tools work against the server (Phase 3, `docs/DASHBOARDS.md`); cameras whose URLs need credentials do not play
 (the server redacts them).
 
 ## Not in this milestone

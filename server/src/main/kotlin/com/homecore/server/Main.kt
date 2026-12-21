@@ -89,6 +89,7 @@ fun main() {
         entities, auth, config.locationName,
         recorder = recorder, hub = hub, automation = hub.automationSystem, port = config.port, publicHost = config.publicHost,
         trustedProxies = config.trustedProxies, setupCode = setupCode, homekit = homekit,
+        dashboards = com.homecore.smarthome.dashboard.DashboardStore(store) { mainLog.warn(it) },
     )
     val server = embeddedServer(Netty, port = config.port, host = config.host) { homecoreModule(ctx) }
     val mdns = if (config.mdns) MdnsAdvertiser(config.locationName, config.port, ctx.version).also { it.startAsync() } else null

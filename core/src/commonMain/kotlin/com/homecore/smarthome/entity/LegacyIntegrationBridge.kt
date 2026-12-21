@@ -60,11 +60,11 @@ class LegacyIntegrationBridge(
 
     private var job: Job? = null
 
-    /** Registers the services and starts mirroring (idempotent). */
-    fun start() {
+    /** Registers the services and starts mirroring (idempotent). [launchScope] owns the mirroring job, so a caller can stop it with its own scope. */
+    fun start(launchScope: CoroutineScope = scope) {
         if (job != null) return
         registerServices()
-        job = scope.launch {
+        job = launchScope.launch {
             val running = LinkedHashMap<String, Pair<Integration, Job>>()
             integrations.collect { map ->
                 for (id in running.keys.toList()) {

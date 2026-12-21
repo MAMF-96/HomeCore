@@ -220,4 +220,5 @@ sealed interface ConnectionState {
     data object AuthFailed : ConnectionState
 }
 
-class CommandFailedException(message: String) : Exception(message)
+/** A failed command. [code] is the server's machine-readable error code when it sent one (e.g. `config_not_found`). */
+class CommandFailedException(message: String, val code: String? = null) : Exception(message)

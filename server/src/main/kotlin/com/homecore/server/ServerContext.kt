@@ -59,6 +59,8 @@ class ServerContext(
     val sessionRecheckMillis: Long = 60_000,
     /** The HomeKit bridge, driven by the admin HomeKit commands; null when the server runs without one (tests). */
     val homekit: HomeKitBridge? = null,
+    /** Dashboards (`lovelace/...` commands); null answers `not_supported`. */
+    val dashboards: com.homecore.smarthome.dashboard.DashboardStore? = null,
 ) {
     /** Owner tokens of M0.3 (`server.tokens.json`); they keep working as the owner. */
     val tokens: TokenStore get() = auth.legacyTokens

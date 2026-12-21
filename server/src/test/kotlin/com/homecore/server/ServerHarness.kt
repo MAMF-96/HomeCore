@@ -51,6 +51,7 @@ class ServerHarness(
     val ctx = ServerContext(
         entities, auth, locationName = "Test home", recorder = recorder, hub = hub, port = 8123,
         trustedProxies = trustedProxies, setupCode = SetupCode.of(setupCodeText, setupFile), sessionRecheckMillis = recheckMillis,
+        dashboards = com.homecore.smarthome.dashboard.DashboardStore(store),
     )
     val fakeCalls = mutableListOf<ServiceCall>()
 

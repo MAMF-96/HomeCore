@@ -30,7 +30,7 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
-enum class AppTab { HOME, CAMERAS, SCENES, DEVICES, SETTINGS }
+enum class AppTab { HOME, CAMERAS, SCENES, DEVICES, SETTINGS, DASHBOARDS, AUTOMATIONS, HELPERS, DEVTOOLS }
 
 data class UiMessage(val text: String, val isError: Boolean = false)
 

@@ -300,7 +300,7 @@ internal suspend fun DefaultWebSocketServerSession.handleExtendedCommand(
                 reply(WsMessages.error(id, e.code, e.message ?: "Could not create the user"))
             }
         }
-        else -> return handleAutomationCommand(ctx, principal, id, type, message)
+        else -> return handleLovelaceCommand(ctx, principal, id, type, message) || handleAutomationCommand(ctx, principal, id, type, message)
     }
     return true
 }
