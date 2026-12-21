@@ -68,6 +68,7 @@ internal suspend fun DefaultWebSocketServerSession.serveHomeCore(ctx: ServerCont
         }
     }
     val subscriptions = ConcurrentHashMap<Long, Job>()
+    val heavy = SlidingWindowLimiter(HEAVY_COMMANDS_PER_SECOND, 1_000)
     val revocation = RevocableSession()
     var registeredDigest: String? = null
     try {
@@ -96,7 +97,7 @@ internal suspend fun DefaultWebSocketServerSession.serveHomeCore(ctx: ServerCont
                         expire(TOKEN_NO_LONGER_VALID)
                         break
                     }
-                    handleCommand(ctx, live, raw, subscriptions, calls)
+                    handleCommand(ctx, live, raw, subscriptions, calls, heavy)
                 }
             }
             // The token is checked again on a timer too, so an idle connection notices expiry or disabling.
@@ -165,6 +166,7 @@ private suspend fun DefaultWebSocketServerSession.handleCommand(
     raw: String,
     subscriptions: ConcurrentHashMap<Long, Job>,
     calls: Semaphore,
+    heavy: SlidingWindowLimiter,
 ) {
     val message = parseObject(raw)
     if (message == null) {
@@ -177,6 +179,10 @@ private suspend fun DefaultWebSocketServerSession.handleCommand(
         return
     }
     val type = message.string("type")
+    if (type in HEAVY_COMMANDS && !heavy.tryAcquire()) {
+        reply(WsMessages.error(id, "rate_limited", "Too many requests: slow down"))
+        return
+    }
     try {
         when (type) {
             "ping" -> reply(WsMessages.pong(id))
@@ -187,7 +193,7 @@ private suspend fun DefaultWebSocketServerSession.handleCommand(
             "subscribe_events" -> subscribe(ctx, principal, id, message, subscriptions)
             "unsubscribe_events" -> unsubscribe(id, message, subscriptions)
             "subscribe_entities" -> subscribeEntities(ctx, principal, id, message, subscriptions)
-            else -> if (!handleSystemCommand(ctx, principal, id, type.orEmpty(), message, subscriptions) && !handleExtendedCommand(ctx, principal, id, type.orEmpty(), message)) reply(WsMessages.error(id, "unknown_command", "Unknown command ${type.orEmpty().take(64)}"))
+            else -> if (!handleSystemCommand(ctx, principal, id, type.orEmpty(), message, subscriptions) && !handlePhase5Command(ctx, principal, id, type.orEmpty(), message, subscriptions) && !handleExtendedCommand(ctx, principal, id, type.orEmpty(), message)) reply(WsMessages.error(id, "unknown_command", "Unknown command ${type.orEmpty().take(64)}"))
         }
     } catch (e: CancellationException) {
         throw e
@@ -311,7 +317,7 @@ private suspend fun DefaultWebSocketServerSession.callService(ctx: ServerContext
         reply(WsMessages.error(id, "unauthorized", "Admin access required for this service"))
         return
     }
-    val context = Context(userId = principal.userId)
+    val context = Context(userId = principal.userId, isAdmin = principal.isAdmin, source = "ws")
     val wantsResponse = (message["return_response"] as? JsonPrimitive)?.booleanOrNull == true
     ctx.callServiceWithResponse(domain, service, data, ServiceTarget.fromData(targetObject), context).fold(
         onSuccess = { response ->

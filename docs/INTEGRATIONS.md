@@ -224,3 +224,16 @@ Android, iOS and wasm actuals are compiled but never run.
 Targets: persistent notification, mobile push (app WebSocket, no FCM/APNs), SMTP (STARTTLS, no downgrade, header
 injection rejected), generic webhook, ntfy, telegram. Tested only against in-process fakes (SMTP server, webhook), not real
 providers.
+
+## Wyoming (Phase 5, server)
+
+Speech to text (`wyoming-faster-whisper`, port 10300) and text to speech (`wyoming-piper`, port 10200) over TCP. The
+endpoints are set by an admin in the Assist settings (System → Assist); nothing else can point the server at a speech
+service (plugins only offer endpoints). Framing: JSON header line with `data_length` / `payload_length`, then data and
+payload; limits and timeouts as in `docs/SERVER.md`. Tested against a fake Wyoming server, not against real sidecars.
+
+## Plugins (Phase 5, server)
+
+Declarative bundles of blueprints, dashboards, card presets, template sensors, virtual entities, Assist sentences, REST
+polling and (operator opt-in) command-line sensors. Ed25519 signatures are checked with the JDK against admin-trusted
+publisher keys; the catalog is off until an admin sets an https index URL. See `docs/SERVER.md` "Phase 5".

@@ -55,6 +55,9 @@ class ScriptExecutor(
     private val context: Context,
 ) {
     private val conditions = ConditionChecker(env)
+
+    /** The context of a call this run makes: the run's own user, admin flag and transport are kept (a script runs as its caller). */
+    private fun childContext(): Context = Context(parentId = context.id, userId = context.userId, isAdmin = context.isAdmin, source = context.source)
     private val triggers = TriggerEngine(env)
 
     /** Returns false when a `condition` action halted the sequence. */
@@ -105,7 +108,7 @@ class ScriptExecutor(
                 }
                 trace.complete(step, buildJsonObject {
                     put("params", buildJsonObject {
-                        put("domain", domain); put("service", name); put("service_data", data)
+                        put("domain", domain); put("service", name); put("service_data", com.homecore.smarthome.entity.ServiceRegistry.withoutSecrets(data))
                         put("target", buildJsonObject {
                             if (target.entityIds.isNotEmpty()) put("entity_id", JsonArray(target.entityIds.map(::JsonPrimitive)))
                             if (target.deviceIds.isNotEmpty()) put("device_id", JsonArray(target.deviceIds.map(::JsonPrimitive)))
@@ -114,7 +117,7 @@ class ScriptExecutor(
                     })
                     put("running_script", false)
                 })
-                val response = env.services.callWithResponse(domain, name, data, target, Context(parentId = context.id)).getOrElse { e ->
+                val response = env.services.callWithResponse(domain, name, data, target, childContext()).getOrElse { e ->
                     if (e is CancellationException) throw e
                     throw ActionFailed("$domain.$name: ${e.message}")
                 }
@@ -123,7 +126,7 @@ class ScriptExecutor(
             is ActionConfig.Scene -> {
                 val entity = env.renderString(a.sceneEntityId, vars)
                 trace.complete(step, resultOf("params" to mapOf("domain" to "scene", "service" to "turn_on", "target" to mapOf("entity_id" to listOf(entity)))))
-                env.services.call("scene", "turn_on", JsonObject(emptyMap()), ServiceTarget.entities(entity), Context(parentId = context.id))
+                env.services.call("scene", "turn_on", JsonObject(emptyMap()), ServiceTarget.entities(entity), childContext())
                     .onFailure { e -> if (e is CancellationException) throw e; throw ActionFailed("scene.turn_on: ${e.message}") }
             }
             is ActionConfig.Delay -> {
@@ -202,7 +205,7 @@ class ScriptExecutor(
             is ActionConfig.FireEvent -> {
                 val type = env.renderString(a.event, vars)
                 val data = env.render(a.eventData, vars) as JsonObject
-                env.bus.fire(type, data, Context(parentId = context.id))
+                env.bus.fire(type, data, childContext())
                 trace.complete(step, resultOf("event" to type, "event_data" to jsonToValue(data)))
             }
             is ActionConfig.Condition -> {

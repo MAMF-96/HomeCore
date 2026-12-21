@@ -79,6 +79,8 @@ fun AutomationsScreen(model: AutomationsModel, entities: Map<String, EntityState
     /** Non-admins on a server only read: the edit affordances are hidden (the server refuses the writes anyway). */
     val admin by model.admin.collectAsState()
     LaunchedEffect(model) { model.messages.collect(onMessage) }
+    val draft by com.homecore.smarthome.ui.assist.AutomationDrafts.pending.collectAsState()
+    LaunchedEffect(draft) { draft?.let { model.openDraft(it); com.homecore.smarthome.ui.assist.AutomationDrafts.pending.value = null } }
     val pad = if (expanded) 28.dp else 16.dp
 
     editor?.let { e ->

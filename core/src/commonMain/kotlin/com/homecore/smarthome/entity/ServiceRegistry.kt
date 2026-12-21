@@ -124,6 +124,11 @@ class ServiceRegistry(
         return owner != null && owner == userId
     }
 
+    /** Lifts an admin-only restriction set by [restrictToAdmins]. */
+    fun unrestrict(domain: String, service: String) {
+        restricted.update { it - "$domain.$service" }
+    }
+
     fun unregister(domain: String, service: String) {
         restricted.update { it - "$domain.$service" }
         handlers.update { it - "$domain.$service" }
@@ -187,7 +192,8 @@ class ServiceRegistry(
             buildJsonObject {
                 put("domain", domain)
                 put("service", service)
-                put("service_data", cleanData)
+                // Alarm, lock and PIN codes never reach the bus (logbook, recorder, subscribers).
+                put("service_data", JsonObject(cleanData.filterKeys { it !in SECRET_DATA_KEYS }))
             },
             context,
         )
@@ -230,7 +236,13 @@ class ServiceRegistry(
         }
     }
 
-    private companion object {
+    companion object {
         val TARGET_KEYS = setOf("entity_id", "device_id", "area_id")
+
+        /** Service data keys that carry a code; kept off the bus and out of traces. */
+        val SECRET_DATA_KEYS = setOf("code", "pin", "passcode", "alarm_code")
+
+        /** [data] without its code keys, for logs, traces and events. */
+        fun withoutSecrets(data: JsonObject): JsonObject = JsonObject(data.filterKeys { it !in SECRET_DATA_KEYS })
     }
 }

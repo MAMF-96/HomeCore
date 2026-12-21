@@ -51,7 +51,10 @@ fun Phase3TabContent(vm: SmartHomeViewModel, tab: AppTab, expanded: Boolean): Bo
         AppTab.SYSTEM -> {
             val hub by c.hub.collectAsState()
             val entities by hub.entities.collectAsState()
-            com.homecore.smarthome.ui.system.SystemScreen(hub, entities, expanded, c) { c.notifications.tryEmit(it) }
+            com.homecore.smarthome.ui.system.SystemScreen(hub, entities, expanded, c, onOpenDraft = { draft ->
+                com.homecore.smarthome.ui.assist.AutomationDrafts.pending.value = draft
+                vm.selectTab(AppTab.AUTOMATIONS)
+            }) { c.notifications.tryEmit(it) }
         }
         else -> return false
     }

@@ -10,6 +10,13 @@ plugins {
     alias(libs.plugins.kotlinSerialization)
 }
 
+// Release version: -PhomecoreVersion=1.2.3 (CI passes the tag). Native installers need plain MAJOR.MINOR.PATCH.
+val homecoreVersion = (findProperty("homecoreVersion") as String?)?.removePrefix("v") ?: "1.0.0"
+val homecoreInstallerVersion = Regex("""^\d+\.\d+\.\d+""").find(homecoreVersion)?.value ?: "1.0.0"
+val homecoreVersionCode = homecoreInstallerVersion.split(".").let { (a, b, c) ->
+    a.toInt() * 10_000 + b.toInt() * 100 + c.toInt()
+}
+
 kotlin {
     compilerOptions { freeCompilerArgs.add("-Xexpect-actual-classes") }
 
@@ -125,8 +132,8 @@ android {
         applicationId = "com.homecore.smarthome"
         minSdk = libs.versions.android.minSdk.get().toInt()
         targetSdk = libs.versions.android.targetSdk.get().toInt()
-        versionCode = 1
-        versionName = "1.0.0"
+        versionCode = homecoreVersionCode
+        versionName = homecoreVersion
     }
     packaging {
         resources { excludes += "/META-INF/{AL2.0,LGPL2.1,INDEX.LIST,io.netty.versions.properties}" }
@@ -139,6 +146,14 @@ android {
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
+    }
+    // HomeCore-<version>-debug.apk
+    @Suppress("DEPRECATION")
+    applicationVariants.all {
+        outputs.all {
+            (this as com.android.build.gradle.internal.api.BaseVariantOutputImpl).outputFileName =
+                "HomeCore-$homecoreVersion-$name.apk"
+        }
     }
 }
 
@@ -158,14 +173,17 @@ compose.desktop {
                 TargetFormat.Deb, TargetFormat.Rpm, TargetFormat.AppImage, // Linux
             )
             packageName = "HomeCore"
-            packageVersion = "1.0.0"
+            packageVersion = homecoreInstallerVersion
             description = "HomeCore Smart Home Control"
             vendor = "HomeCore"
             copyright = "© 2026 HomeCore"
             // From `suggestRuntimeModules`, plus java.naming (DNS) and jdk.crypto.ec (TLS to https:// HA instances).
-            modules("java.instrument", "java.management", "java.prefs", "java.naming", "jdk.unsupported", "jdk.crypto.ec")
+            modules("java.instrument", "java.management", "java.prefs", "java.naming", "java.net.http", "java.sql", "jdk.unsupported", "jdk.crypto.ec")
+
+            val icons = rootProject.layout.projectDirectory.dir("packaging/icons")
 
             windows {
+                iconFile.set(icons.file("icon.ico"))
                 menu = true
                 menuGroup = "HomeCore"
                 shortcut = true
@@ -175,11 +193,15 @@ compose.desktop {
                 upgradeUuid = "6F1C2B7E-4A3D-4E8B-9C21-5D7A0E3B9F42"
             }
             macOS {
+                iconFile.set(icons.file("icon.icns"))
+                // macOS requires MAJOR >= 1
+                packageVersion = homecoreInstallerVersion.let { if (it.startsWith("0.")) "1" + it.removePrefix("0") else it }
                 bundleID = "com.homecore.smarthome"
                 appCategory = "public.app-category.utilities"
                 dockName = "HomeCore"
             }
             linux {
+                iconFile.set(icons.file("icon.png"))
                 packageName = "homecore"
                 shortcut = true
                 menuGroup = "Utility"

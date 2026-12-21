@@ -136,7 +136,7 @@ class SmartHomeViewModel(private val c: AppContainer) : ViewModel() {
             voiceInput.state.collect { s ->
                 when (s) {
                     is VoiceInputState.Partial -> _palette.update { it.copy(text = s.text) }
-                    is VoiceInputState.Result -> { _palette.update { it.copy(text = s.text) }; submitCommand(s.text) }
+                    is VoiceInputState.Result -> voiceTarget?.invoke(s.text) ?: run { _palette.update { it.copy(text = s.text) }; submitCommand(s.text) }
                     is VoiceInputState.Error -> _palette.update { it.copy(lastResult = UiMessage(s.message, true)) }
                     else -> Unit
                 }
@@ -216,6 +216,17 @@ class SmartHomeViewModel(private val c: AppContainer) : ViewModel() {
     }
 
     // ---- command palette / voice ----------------------------------------------------------
+    /** While the Assist dialog listens, recognised speech goes to it instead of the command palette. */
+    var voiceTarget: ((String) -> Unit)? = null
+
+    /** Starts speech input for another consumer (Assist), in the app's language. */
+    fun listenFor(target: (String) -> Unit) {
+        if (!voiceInput.isSupported) return
+        voiceTarget = target
+        haptics.tick()
+        voiceInput.start(if (isArabic) "ar-SA" else "en-US")
+    }
+
     fun openPalette() { _palette.value = CommandPaletteState(open = true) }
     fun closePalette() { voiceInput.stop(); _palette.update { it.copy(open = false) } }
     fun updatePaletteText(t: String) = _palette.update { it.copy(text = t) }

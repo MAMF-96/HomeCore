@@ -6,7 +6,7 @@ import java.nio.file.Paths
 
 /** Runtime settings, read from the environment (`HOMECORE_DATA`, `HOMECORE_HOST`, `HOMECORE_PORT`, `HOMECORE_LOCATION_NAME`, `HOMECORE_MDNS`,
  * `HOMECORE_RECORDER_KEEP_DAYS`, `HOMECORE_PUBLIC_HOST`, `HOMECORE_TRUSTED_PROXIES`, `HOMECORE_LATITUDE`, `HOMECORE_LONGITUDE`,
- * `HOMECORE_ELEVATION`, `HOMECORE_TIME_ZONE`). */
+ * `HOMECORE_ELEVATION`, `HOMECORE_TIME_ZONE`, `HOMECORE_MEDIA_DIR`, `HOMECORE_ALLOW_COMMAND_LINE`). */
 data class ServerConfig(
     val dataDir: Path,
     val host: String,
@@ -22,6 +22,10 @@ data class ServerConfig(
     val trustedProxies: Set<String> = emptySet(),
     /** Default home location for sun triggers and the automation time zone (until changed with `config/core/update`). */
     val location: HomeLocation = HomeLocation(),
+    /** Local media folder browsed through the media source (`HOMECORE_MEDIA_DIR`, default `<data>/media`). */
+    val mediaDir: Path = dataDir.resolve("media"),
+    /** Command-line plugin sensors may run (`HOMECORE_ALLOW_COMMAND_LINE=1`; off by default). */
+    val allowCommandLine: Boolean = false,
 ) {
     val integrationsFile: Path get() = dataDir.resolve("integrations.json")
     val databaseFile: Path get() = dataDir.resolve("homecore.db")
@@ -47,7 +51,12 @@ data class ServerConfig(
                 elevation = env.nonBlank("HOMECORE_ELEVATION")?.toDoubleOrNull() ?: 0.0,
                 timeZone = env.nonBlank("HOMECORE_TIME_ZONE"),
             ),
-        )
+        ).let { c ->
+            c.copy(
+                mediaDir = env.nonBlank("HOMECORE_MEDIA_DIR")?.let { Paths.get(it).toAbsolutePath().normalize() } ?: c.dataDir.resolve("media"),
+                allowCommandLine = env.nonBlank("HOMECORE_ALLOW_COMMAND_LINE")?.lowercase() in setOf("1", "true", "yes", "on"),
+            )
+        }
 
         private fun Map<String, String>.nonBlank(key: String): String? = this[key]?.trim()?.takeIf { it.isNotEmpty() }
     }

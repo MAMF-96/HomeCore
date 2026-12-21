@@ -15,6 +15,8 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import com.homecore.smarthome.entity.newContextId
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.put
@@ -60,6 +62,20 @@ class AutomationSystem(
     val systemApi = SystemApi(runtime, presence)
     private val disabledGuard = DisabledEntityGuard(runtime)
 
+    /** Assist: conversation agent, to-do lists, timers, speech hooks (Phase 5). */
+    val assist = com.homecore.smarthome.assist.AssistSystem(
+        runtime, docs,
+        runActions = { actions, vars, context ->
+            val trace = RunTrace("intent_script", "assist", newContextId().take(16), context, JsonObject(emptyMap()), "assist", env.now())
+            ScriptExecutor(env, trace, context).run(ConfigParser.actions(actions), VarScope(initial = vars), "action")
+        },
+        renderSpeech = { text, vars -> env.renderString(text, vars) },
+    )
+    /** Hub-held entities of the Phase 5 domains (cover, fan, vacuum, ..., manual alarm panels). */
+    val domains = com.homecore.smarthome.domains.DeviceDomains(runtime, docs)
+    /** Phase 5 commands shared by the server and the app's hub. */
+    val features = com.homecore.smarthome.assist.FeatureApi(runtime, assist, domains)
+
     private var scope: CoroutineScope? = null
     private var sunJob: Job? = null
 
@@ -71,6 +87,8 @@ class AutomationSystem(
         notifications.start()
         registerServices()
         disabledGuard.start(sc)
+        assist.start(sc)
+        domains.start(sc)
         presence.start(sc)
         helpers.start(sc)
         scenes.start()
@@ -89,6 +107,8 @@ class AutomationSystem(
         scripts.stop()
         scenes.stop()
         helpers.stop()
+        assist.stop()
+        domains.stop()
         sunJob?.cancel()
         sc.coroutineContext.job.cancelAndJoin()
         runtime.states.remove("sun.sun")
@@ -167,7 +187,12 @@ class AutomationSystem(
                 if (ids.isEmpty()) throw ConfigException("homeassistant.$service: no matching entities")
                 var failure: Throwable? = null
                 for ((domain, list) in ids.groupBy { it.substringBefore('.') }) {
-                    val svc = if (domain in OFF_ON_ONLY && service == "toggle") "toggle" else service
+                    var svc = if (domain in OFF_ON_ONLY && service == "toggle") "toggle" else service
+                    if (!s.has(domain, svc) && domain != "lock" && domain != "alarm_control_panel") {
+                        // cover.open_cover for homeassistant.turn_on and the like (never for locks / alarms).
+                        val verb = when (service) { "turn_on" -> com.homecore.smarthome.assist.DomainActions.Verb.ON; "turn_off" -> com.homecore.smarthome.assist.DomainActions.Verb.OFF; else -> com.homecore.smarthome.assist.DomainActions.Verb.TOGGLE }
+                        com.homecore.smarthome.assist.DomainActions.service(domain, verb)?.let { svc = it }
+                    }
                     if (!s.has(domain, svc)) continue
                     s.call(domain, svc, call.data, ServiceTarget(entityIds = list.toSet()), call.context).onFailure { if (failure == null) failure = it }
                 }

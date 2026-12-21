@@ -172,3 +172,19 @@ See `docs/SERVER.md` → *Automations*.
 - Trigger `zone` (`entity_id`, `zone`, `event: enter|leave`) and condition `zone` evaluate device_tracker / person
   positions against zones; tested with virtual time.
 - Event `script_started`, and event `mobile_app_notification_action` fired when a notification action button is pressed.
+
+## Phase 5 additions
+
+- **Blueprint** `homecore/camera_motion_alarm.yaml`: a motion sensor (camera motion) triggers an alarm panel while it is
+  in one of the armed states (default away, night, vacation).
+- **Drafting from language** (no external LLM): Assist turns "when the front door opens after sunset turn on the hall
+  light", "every day at 7:30 turn on the coffee machine" or "عندما يفتح الباب الأمامي بعد الغروب شغل نور الممر" into
+  an automation draft (state, sun and time triggers; after sunset / before sunrise / nobody home conditions; turn on/off,
+  toggle, open/close, lock/unlock, notify actions). `homecore/assist/draft_automation` returns the same draft; the
+  app opens it in the editor, unsaved. Unclear parts are listed in `problems`.
+- **Suggestions** (`homecore/suggestions/list`, server with recorder): routines at a time or relative to sunset/sunrise
+  (when the times follow the sun more closely), presence-based scenes and energy insights; "Create automation" opens
+  the suggestion in the editor. Dismissed suggestions stay hidden.
+- **intent_script**: an Assist intent can run actions in script syntax and answer with a template
+  (`{{ slots.name }}`), set in the Assist settings (admin). Admins may run every intent script; other users only when the
+  script has `allow_users: true`. Voice runs of scripts, scenes and automations ask for a spoken "yes" first unless listed in `no_confirm`.

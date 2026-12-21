@@ -137,6 +137,22 @@ Status: ✅ engine in `:core` (`automation/`, `template/`, `yaml/`), running in 
 - **M5.3** Media players, media browser, local media, TTS (Piper/system).
 - **M5.4** Local voice: Wyoming (Whisper/Piper/openWakeWord), intent engine EN/AR, optional LLM agent, phone as satellite.
 - **M5.5** Plugin store: signed `.hcplugin`, isolated class loader, subprocess mode for untrusted plugins, static index.
+- **Status (Phase 5 implemented, see `docs/SERVER.md` "Phase 5")**: Assist (HA-compatible conversation agent with EN/AR
+  sentence templates, fuzzy names and aliases, Arabic normalisation, confirmations, timers, shopping list/todo, custom
+  sentences and `intent_script`, `conversation/process`, `assist_pipeline/run` with Wyoming STT/TTS over TCP); exposure
+  per entity (locks, garage doors and gates need a spoken yes; alarm panels never disarmed by voice); the app's Assist
+  dialog (text, plus platform speech input on Android/iOS). Virtual entities for cover, fan, vacuum, valve, humidifier,
+  water_heater, select, number, text, date/time/datetime, button, event, image, siren, lawn_mower, update, lock (code)
+  and the manual alarm panel (PBKDF2-hashed per-user codes, lockout, arming/pending/trigger times), tile features and
+  an `alarm-panel` card, a camera-motion → alarm blueprint. Media source: a local folder with traversal-safe browse,
+  magic-byte MIME sniffing and 5-minute HMAC-signed URLs; `tts.speak` via Piper to speakers. Declarative plugins
+  (manifest with permissions, Ed25519 signature against trusted keys, opt-in catalog, enable/disable/uninstall with
+  cleanup, update entities) and the app's plugin store. Beyond HA: automation suggestions and energy insights from the
+  recorder, presence-based scene suggestions, NL automation drafting into the editor (no LLM).
+  Deviations: plugins are declarative only (no class loader, no subprocess plugins, by design); MQTT discovery for the
+  new domains, openWakeWord, the phone as a satellite, platform TTS in the app and binary-frame audio for
+  `assist_pipeline/run` (audio is base64 in `input.audio`) are open; Sonos/Cast browse shows the HomeCore media source,
+  not the speakers' own favourites; repair flows cover failing integrations (retry) only.
 
 ## 6. Native / third-party dependencies
 

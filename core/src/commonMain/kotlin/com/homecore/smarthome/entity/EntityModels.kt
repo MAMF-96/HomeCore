@@ -3,6 +3,7 @@ package com.homecore.smarthome.entity
 import kotlinx.datetime.Clock
 import kotlinx.datetime.Instant
 import kotlinx.serialization.SerialName
+import kotlinx.serialization.Transient
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonObject
 import kotlin.random.Random
@@ -16,6 +17,13 @@ data class Context(
     val id: String = newContextId(),
     @SerialName("user_id") val userId: String? = null,
     @SerialName("parent_id") val parentId: String? = null,
+    /**
+     * Set by the API layer for a call made by a signed-in user: whether that user is an admin. Null for internal calls
+     * (automations, scripts, the local hub), which are trusted. Never serialised.
+     */
+    @Transient val isAdmin: Boolean? = null,
+    /** The transport the call came in on (`ws`, `rest`), used to scope rate limits and lockouts. Never serialised. */
+    @Transient val source: String? = null,
 )
 
 private const val CROCKFORD = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"

@@ -202,6 +202,37 @@ class BlueprintManager(private val docs: JsonDocStore) {
                     target:
                       entity_id: !input target_entity
             """.trimIndent()),
+            builtIn("homecore/camera_motion_alarm.yaml", """
+                blueprint:
+                  name: Camera motion triggers the alarm
+                  description: When a camera (or motion sensor) detects motion while the alarm panel is armed, trigger the alarm.
+                  domain: automation
+                  input:
+                    motion_entity:
+                      name: Camera motion sensor
+                      selector: {entity: {domain: binary_sensor, device_class: motion}}
+                    alarm_panel:
+                      name: Alarm panel
+                      selector: {entity: {domain: alarm_control_panel}}
+                    armed_states:
+                      name: Armed states that react
+                      default: [armed_away, armed_night, armed_vacation]
+                      selector: {select: {multiple: true, options: [armed_away, armed_home, armed_night, armed_vacation, armed_custom_bypass]}}
+                mode: single
+                max_exceeded: silent
+                triggers:
+                  - trigger: state
+                    entity_id: !input motion_entity
+                    to: "on"
+                conditions:
+                  - condition: state
+                    entity_id: !input alarm_panel
+                    state: !input armed_states
+                actions:
+                  - action: alarm_control_panel.alarm_trigger
+                    target:
+                      entity_id: !input alarm_panel
+            """.trimIndent()),
             builtIn("homecore/notify_on_state.yaml", """
                 blueprint:
                   name: Notify on state

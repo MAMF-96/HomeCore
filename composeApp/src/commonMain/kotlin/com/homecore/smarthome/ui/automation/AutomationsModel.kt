@@ -150,6 +150,13 @@ class AutomationsModel(val hub: StateFlow<HubApi>, scope: CoroutineScope? = null
         _editor.value = editorFor(d, id, c, isNew = true)
     }
 
+    /** Opens an automation drafted elsewhere (Assist, suggestions) as a new, unsaved automation. */
+    fun openDraft(config: JsonObject) {
+        _domain.value = "automation"
+        val name = (config["alias"] as? JsonPrimitive)?.content ?: "Automation"
+        _editor.value = editorFor("automation", freeId("automation", name), config, isNew = true)
+    }
+
     fun newFromBlueprint(bp: BlueprintInfo, name: String) {
         val d = _domain.value
         val c = obj("alias" to JsonPrimitive(name), "use_blueprint" to obj("path" to JsonPrimitive(bp.path), "input" to JsonObject(emptyMap())))

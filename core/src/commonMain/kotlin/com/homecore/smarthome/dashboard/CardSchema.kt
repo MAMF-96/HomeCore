@@ -69,7 +69,10 @@ data class CardIssue(val path: String, val message: String, val severity: Severi
  */
 object CardSchemas {
     private val TAP_ACTIONS = listOf("more-info", "toggle", "call-service", "perform-action", "navigate", "url", "none")
-    private val CONTROLLABLE = setOf("light", "switch", "fan", "input_boolean", "cover", "lock", "climate", "media_player", "scene", "script", "automation", "button", "input_button")
+    private val CONTROLLABLE = setOf(
+        "light", "switch", "fan", "input_boolean", "cover", "lock", "climate", "media_player", "scene", "script", "automation", "button", "input_button",
+        "valve", "humidifier", "water_heater", "vacuum", "lawn_mower", "siren", "select", "number", "text", "update",
+    )
 
     private fun f(key: String, kind: FieldKind, required: Boolean = false, options: List<String> = emptyList(), domains: Set<String> = emptySet(), min: Double? = null, max: Double? = null, default: JsonElement? = null) =
         CardField(key, kind, required, options, domains, min, max, default)
@@ -102,6 +105,10 @@ object CardSchemas {
         CardType("thermostat", "control", listOf(
             f("entity", FieldKind.ENTITY, required = true, domains = setOf("climate", "water_heater")), f("name", FieldKind.STRING),
         ) + common, 6, setOf("climate")),
+        CardType("alarm-panel", "control", listOf(
+            f("entity", FieldKind.ENTITY, required = true, domains = setOf("alarm_control_panel")), f("name", FieldKind.STRING),
+            f("states", FieldKind.YAML),
+        ) + common, 6, setOf("alarm_control_panel")),
         CardType("media-control", "control", listOf(
             f("entity", FieldKind.ENTITY, required = true, domains = setOf("media_player")), f("name", FieldKind.STRING),
         ) + common, 12, setOf("media_player")),

@@ -80,7 +80,7 @@ fun json(vararg pairs: Pair<String, Any?>): JsonObject = buildJsonObject {
             is String -> put(k, v)
             is Number -> put(k, v)
             is Boolean -> put(k, v)
-            is JsonObject -> put(k, v)
+            is kotlinx.serialization.json.JsonElement -> put(k, v)
             else -> put(k, v.toString())
         }
     }

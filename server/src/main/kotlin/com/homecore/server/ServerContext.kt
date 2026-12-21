@@ -79,7 +79,18 @@ class ServerContext(
     val startedAt: kotlinx.datetime.Instant = kotlinx.datetime.Clock.System.now(),
     /** Called after a restore was staged: the process should exit so its supervisor restarts it (null in tests). */
     val restart: (() -> Unit)? = null,
+    /** Declarative plugins (`homecore/plugins/...`); null answers `not_supported`. */
+    val plugins: com.homecore.server.plugins.PluginService? = null,
+    /** Local media folder and synthesized speech behind signed `/api/media/<token>` URLs; null answers `not_supported`. */
+    val media: com.homecore.server.media.MediaService? = null,
+    /** Server store for small Phase 5 documents (dismissed suggestions). */
+    val store: com.homecore.smarthome.storage.KeyValueStore? = null,
+    /** `HOMECORE_ALLOW_COMMAND_LINE=1`: command-line plugins may be installed (off by default). */
+    val allowCommandLine: Boolean = false,
 ) {
+    /** Absolute URL a speaker on the LAN can fetch for a server path such as `/api/media/<token>`. */
+    fun lanUrl(path: String): String = "http://$pairingHost:$port$path"
+
     /** Zones, persons and trackers of the hub's automation system (null without one). */
     val presence: com.homecore.smarthome.presence.PresenceSystem? get() = automation?.presence
 

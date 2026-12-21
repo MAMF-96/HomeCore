@@ -106,6 +106,7 @@ fun main() {
         .also { it.start(scope) }
     val updates = com.homecore.server.system.UpdateChecker(entities, store, http, SERVER_VERSION).also { it.start(scope) }
     val energy = com.homecore.server.system.EnergyStore(store)
+    val dashboards = com.homecore.smarthome.dashboard.DashboardStore(store) { mainLog.warn(it) }
 
     runBlocking {
         val applied = IntegrationsFile.apply(hub, config.integrationsFile)
@@ -121,17 +122,26 @@ fun main() {
         runCatching { runBlocking { bridge.startIfEnabled() } }.onFailure { mainLog.error("HomeKit bridge did not start: ${it.javaClass.simpleName}") }
     }
 
+    val media = com.homecore.server.media.MediaService(config.mediaDir)
+    val plugins = automation?.let { sys ->
+        com.homecore.server.plugins.PluginService(store, sys, dashboards, allowCommandLine = config.allowCommandLine) { mainLog.warn(it) }
+    }
+    val wyoming = automation?.let { com.homecore.server.assist.WyomingWiring(it.assist).also { w -> w.start(scope) } }
+
     val ctx = ServerContext(
         entities, auth, config.locationName,
         recorder = recorder, hub = hub, automation = hub.automationSystem, port = config.port, publicHost = config.publicHost,
         trustedProxies = config.trustedProxies, setupCode = setupCode, homekit = homekit,
-        dashboards = com.homecore.smarthome.dashboard.DashboardStore(store) { mainLog.warn(it) },
+        dashboards = dashboards,
+        plugins = plugins, media = media, store = store, allowCommandLine = config.allowCommandLine,
         backups = backups, statistics = statistics, notifyTargets = notifyTargets, mobile = mobile, updates = updates,
         repairs = repairs, energy = energy, identity = identity,
         // A staged restore is applied when the process starts again: exit and let Docker/systemd restart it. Exit code 3, not 0:
         // `Restart=on-failure` (systemd) restarts on it as well as `Restart=always` does, and Docker's restart policies do too.
         restart = { mainLog.warn("Restarting to apply a restore"); Runtime.getRuntime().exit(RESTART_EXIT_CODE) },
     )
+    com.homecore.server.assist.SpeechService.install(ctx)
+    plugins?.let { p -> runBlocking { p.start(scope) } }
     val server = embeddedServer(Netty, port = config.port, host = config.host) { homecoreModule(ctx) }
     val mdns = if (config.mdns) MdnsAdvertiser(config.locationName, config.port, ctx.version).also { it.startAsync() } else null
 
@@ -141,6 +151,8 @@ fun main() {
         runBlocking { recorder?.flush() }
         recorder?.close()
         runBlocking { homekit?.stop() }
+        plugins?.stop()
+        wyoming?.stop()
         runBlocking { hub.disconnect() }
         http.close()
         scope.cancel()

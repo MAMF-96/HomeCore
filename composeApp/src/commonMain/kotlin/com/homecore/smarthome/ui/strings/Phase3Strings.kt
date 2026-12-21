@@ -40,7 +40,7 @@ data class P3Strings(
 
 private val CARD_TYPES_EN = mapOf(
     "tile" to "Tile", "button" to "Button", "entities" to "Entities", "glance" to "Glance", "light" to "Light",
-    "thermostat" to "Thermostat", "media-control" to "Media control", "gauge" to "Gauge", "sensor" to "Sensor",
+    "thermostat" to "Thermostat", "alarm-panel" to "Alarm panel", "media-control" to "Media control", "gauge" to "Gauge", "sensor" to "Sensor",
     "history-graph" to "History graph", "picture-entity" to "Camera / picture", "weather-forecast" to "Weather forecast",
     "calendar" to "Calendar", "markdown" to "Markdown", "map" to "Map", "heading" to "Heading", "conditional" to "Conditional",
     "horizontal-stack" to "Horizontal stack", "vertical-stack" to "Vertical stack", "grid" to "Grid",
@@ -48,7 +48,7 @@ private val CARD_TYPES_EN = mapOf(
 )
 private val CARD_TYPES_AR = mapOf(
     "tile" to "بلاطة", "button" to "زر", "entities" to "كيانات", "glance" to "نظرة سريعة", "light" to "إضاءة",
-    "thermostat" to "منظم الحرارة", "media-control" to "تحكم الوسائط", "gauge" to "مقياس", "sensor" to "حساس",
+    "thermostat" to "منظم الحرارة", "alarm-panel" to "لوحة الإنذار", "media-control" to "تحكم الوسائط", "gauge" to "مقياس", "sensor" to "حساس",
     "history-graph" to "رسم السجل", "picture-entity" to "كاميرا / صورة", "weather-forecast" to "توقعات الطقس",
     "calendar" to "التقويم", "markdown" to "نص منسق", "map" to "خريطة", "heading" to "عنوان", "conditional" to "مشروط",
     "horizontal-stack" to "تكديس أفقي", "vertical-stack" to "تكديس عمودي", "grid" to "شبكة",

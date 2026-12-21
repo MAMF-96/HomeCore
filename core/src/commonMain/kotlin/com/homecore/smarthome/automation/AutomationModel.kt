@@ -9,7 +9,7 @@ import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.intOrNull
 
 /** An automation / script / scene / helper config that does not validate. */
-class ConfigException(message: String) : Exception(message)
+open class ConfigException(message: String) : Exception(message)
 
 /** Run modes (HA `mode`). */
 enum class RunMode(val wire: String) {

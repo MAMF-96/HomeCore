@@ -87,3 +87,15 @@ history from the server's recorder in sensor cards (they use what the app saw).
 `map` (OpenStreetMap tiles with one-time consent, in-memory tile cache, attribution always shown, zones and person
 markers filtered by privacy), `logbook`, `statistics-graph` (uses `recorder/statistics_during_period`) and
 `energy-summary`. The System tab hosts the full Logbook, Energy and Registry screens.
+
+## Phase 5 cards
+
+- **`alarm-panel`** (`entity` = `alarm_control_panel.*`, optional `name`, `states`): state, keypad and the arm modes the
+  panel supports (`supported_features`) or the listed `states`. The code is only held while typing and cleared after
+  every action; the hub checks it (hashed), the app never stores it. The keypad stays left to right in Arabic.
+- **Tile features**: a tile draws HA `features` (`[{type: cover-open-close}, ...]`) or, with `features: auto`, the
+  defaults of its domain: `cover-open-close`, `cover-position`, `cover-tilt-position`, `fan-speed`, `vacuum-commands`,
+  `lawn-mower-commands`, `valve-open-close`, `target-humidity`, `target-temperature`, `water-heater-operation-modes`,
+  `select-options`, `numeric-input`, `button`, `siren`, `lock-commands`, `update-actions`, `alarm-modes`.
+- The card picker suggests the new domains (valve, humidifier, water_heater, vacuum, lawn_mower, siren, select, number,
+  text, update) for button cards; plugins can ship card presets (`homecore/plugins/cards`) and `plugin-*` dashboards.

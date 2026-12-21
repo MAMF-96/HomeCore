@@ -12,6 +12,8 @@ kotlin {
     jvmToolchain(21)
 }
 
+version = (findProperty("homecoreVersion") as String?)?.removePrefix("v") ?: "1.0.0"
+
 application {
     mainClass.set("com.homecore.server.MainKt")
 }

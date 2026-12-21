@@ -184,6 +184,7 @@ private fun CompactShell(vm: SmartHomeViewModel, arabic: Boolean) {
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Logo(Modifier.weight(1f))
+                    com.homecore.smarthome.ui.assist.AssistButton(vm)
                     com.homecore.smarthome.ui.system.NotificationBell(vm)
                     PillButton(s.commandShort(), onClick = vm::openCommand, icon = Lucide.Mic)
                 }
@@ -331,6 +332,7 @@ private fun Sidebar(vm: SmartHomeViewModel, tab: AppTab, newCameras: Int) {
             Spacer(Modifier.height(16.dp))
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 PillButton(s.commandShort(), onClick = vm::openCommand, icon = Lucide.Mic, modifier = Modifier.weight(1f))
+                com.homecore.smarthome.ui.assist.AssistButton(vm)
                 com.homecore.smarthome.ui.system.NotificationBell(vm)
             }
         }

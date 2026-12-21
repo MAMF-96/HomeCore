@@ -51,7 +51,7 @@ fun Application.homecoreModule(ctx: ServerContext) {
     install(CallLogging) {
         level = Level.INFO
         // The one-time download token is part of the path: never log it.
-        filter { call -> !call.request.local.uri.startsWith("/api/backup/download/") }
+        filter { call -> !call.request.local.uri.startsWith("/api/backup/download/") && !call.request.local.uri.startsWith("/api/media/") }
     }
     routing {
         healthRoutes(ctx)

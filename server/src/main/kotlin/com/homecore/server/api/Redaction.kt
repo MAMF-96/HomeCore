@@ -13,6 +13,7 @@ import kotlinx.serialization.json.JsonPrimitive
  * - `scheme://userinfo@host` in any string becomes `scheme://host`. Userinfo is matched greedily up to the LAST `@`
  *   before whitespace, so passwords containing `@`, `?` or even `/` are removed too. The price (fail closed): in a
  *   string like `http://cam/x?mail=a@b.c` everything between `://` and the `@` is dropped as well;
+ * - keys that are exactly `code`, `pin`, `passcode` or `alarm_code` (alarm, lock and PIN codes) are dropped;
  * - well-known credential query parameters (`?pwd=…`, `&token=…`, `;user=…`) have their value replaced by
  *   `REDACTED`.
  */
@@ -24,6 +25,12 @@ object Redaction {
         "password", "passwd", "secret", "token", "apikey", "privatekey", "credential", "authorization",
     )
     private val SECRET_KEY_EXACT = setOf("pass", "pwd")
+
+    /**
+     * Keys that carry an alarm, lock or PIN code (`code`, `pin`, `passcode`, `alarm_code`). Matched exactly, so keys such
+     * as `code_format` or `codes_count` are kept.
+     */
+    val CODE_KEYS = setOf("code", "pin", "passcode", "alarm_code")
 
     private val URL_USERINFO = Regex("""([A-Za-z][A-Za-z0-9+.\-]*://)[^\s]*@""")
 
@@ -41,7 +48,7 @@ object Redaction {
 
     fun isSecretKey(key: String): Boolean {
         val normalised = key.lowercase().filter { it != '-' && it != '_' }
-        return normalised in SECRET_KEY_EXACT || SECRET_KEY_PARTS.any { normalised.contains(it) }
+        return normalised in SECRET_KEY_EXACT || SECRET_KEY_PARTS.any { normalised.contains(it) } || key.lowercase() in CODE_KEYS
     }
 
     fun element(value: JsonElement): JsonElement = when (value) {

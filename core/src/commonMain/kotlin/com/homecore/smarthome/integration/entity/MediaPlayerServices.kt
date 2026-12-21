@@ -62,7 +62,10 @@ fun EntityPublisher.mediaPlayerServices(controlOf: (entityId: String) -> MediaPl
     reg("volume_mute") { c, _, call -> c.setMuted((call.data["is_volume_muted"] as? JsonPrimitive)?.booleanOrNull ?: throw IllegalArgumentException("is_volume_muted is required")) }
     reg("media_seek") { c, _, call -> c.seek(num(call, "seek_position") ?: throw IllegalArgumentException("seek_position is required")) }
     reg("play_media") { c, _, call ->
-        val url = (call.data["media_content_id"] as? JsonPrimitive)?.content ?: throw IllegalArgumentException("media_content_id is required")
+        val raw = (call.data["media_content_id"] as? JsonPrimitive)?.content ?: throw IllegalArgumentException("media_content_id is required")
+        val url = if (raw.startsWith("media-source://")) {
+            runtime.mediaSourceResolver?.invoke(raw) ?: throw IllegalArgumentException("Unknown media source item")
+        } else raw
         c.playMedia(url, (call.data["media_content_type"] as? JsonPrimitive)?.content, (call.data["extra"] as? JsonObject) ?: JsonObject(emptyMap()))
     }
 }

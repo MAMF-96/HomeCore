@@ -248,6 +248,9 @@ private val QUERY_SECRET = Regex(
 /** Google private iCal feeds keep their secret in the path: `/private-<token>/basic.ics`. */
 private val PRIVATE_PATH = Regex("(?i)/private-[^/\\s?#]+")
 
+/** Alarm, lock and PIN codes as JSON (`"code": "1234"`) or in a form / query (`pin=1234`). Plain words such as "error code 404" are kept. */
+private val CODE_SECRET = Regex("""(?i)("(?:code|pin|passcode|alarm_code)"\s*:\s*"|(?<![A-Za-z])(?:passcode|alarm_code|pin)=)[^"&\s]*""")
+
 /**
  * Strips this config's secrets (and the `webcal://` -> `https://` rewritten forms of them), `user:pass@` URL userinfo, credential
  * query parameters and Google `private-*` path tokens from [text] (logs, health messages).
@@ -268,8 +271,12 @@ fun redactSecrets(text: String, config: IntegrationConfig? = null): String {
     }
     out = URL_USERINFO.replace(out) { it.groupValues[1] + "://" }
     out = QUERY_SECRET.replace(out) { it.groupValues[1] + "***" }
+    out = CODE_SECRET.replace(out) { it.groupValues[1] + "***" }
     return PRIVATE_PATH.replace(out, "/private-***")
 }
 
 /** [url] without its query string and fragment (attributes shown in the UI must not carry signed-URL tokens). */
-fun stripUrlQuery(url: String): String = redactSecrets(url.substringBefore('#').substringBefore('?'))
+fun stripUrlQuery(url: String): String = SIGNED_MEDIA_PATH.replace(redactSecrets(url.substringBefore('#').substringBefore('?'))) { "/api/media/***" }
+
+/** A signed, short-lived media link (`/api/media/<token>`): the token is a credential, so it never goes into a state attribute. */
+private val SIGNED_MEDIA_PATH = Regex("/api/media/[^\\s/?#]+")

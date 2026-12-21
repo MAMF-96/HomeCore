@@ -79,6 +79,7 @@ fun LovelaceCard(card: JsonObject, modifier: Modifier = Modifier, depth: Int = 0
         "glance" -> GlanceCard(card, modifier)
         "light" -> LightCard(card, modifier)
         "thermostat" -> ThermostatCard(card, modifier)
+        "alarm-panel" -> AlarmPanelCard(card, modifier)
         "media-control" -> MediaCard(card, modifier)
         "gauge" -> GaugeCard(card, modifier)
         "sensor" -> SensorCard(card, modifier)
@@ -152,7 +153,7 @@ private fun TileCard(card: JsonObject, modifier: Modifier) {
     GlassPanel(
         modifier.fillMaxWidth().semantics(mergeDescendants = true) {}.tap(!editing, name) { runTap(card, id, actions) },
         tint = if (active) color else null, contentPadding = 12.dp,
-    ) {
+    ) { Column {
         Row(verticalAlignment = Alignment.CenterVertically) {
             IconTile(iconFor(card.s("icon") ?: st.attributes.s("icon"), id, st.attributes.s("device_class")), color, size = 40.dp, active = active)
             Spacer(Modifier.width(12.dp))
@@ -163,7 +164,8 @@ private fun TileCard(card: JsonObject, modifier: Modifier) {
                 )
             }
         }
-    }
+        TileFeatures(tileFeatures(card, st), st)
+    } }
 }
 
 @Composable

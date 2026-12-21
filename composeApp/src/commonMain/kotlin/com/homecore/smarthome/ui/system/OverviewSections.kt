@@ -29,6 +29,7 @@ import com.homecore.smarthome.ui.editor.SelectField
 import com.homecore.smarthome.ui.editor.TextFieldRow
 import com.homecore.smarthome.ui.strings.LocalStrings
 import com.homecore.smarthome.ui.strings.p4
+import com.homecore.smarthome.ui.strings.p5
 import com.homecore.smarthome.ui.theme.HomeColors
 import com.homecore.smarthome.ui.theme.Lucide
 import kotlinx.coroutines.launch
@@ -102,6 +103,12 @@ fun OverviewSection(client: SystemClient, hub: HubApi, entities: Map<String, Ent
                     Text(t["repair_${r.key}"].let { if (it == "repair_${r.key}") r.key.replace('_', ' ') else it } + (r.subject?.let { " · $it" } ?: ""), style = MaterialTheme.typography.bodyMedium)
                     r.detail?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
                 }
+                if (admin && isServer && r.key == "integration_failed") PillButton(LocalStrings.current.p5["retry"], {
+                    scope.launch {
+                        runCatching { hub.command("repairs/fix", kotlinx.serialization.json.JsonObject(mapOf("issue_id" to JsonPrimitive(r.id), "action" to JsonPrimitive("retry")))) }
+                            .onSuccess { repairs.reload() }.onFailure { onMessage(it.message ?: "") }
+                    }
+                }, icon = Lucide.RotateCcw, style = PillStyle.Outline)
                 PillButton(if (r.ignored) t["unignore"] else t["ignore"], { scope.launch { runCatching { client.ignoreRepair(r.id, !r.ignored) }.onSuccess { repairs.reload() }.onFailure { onMessage(it.message ?: "") } } }, style = PillStyle.Ghost)
             }
         }

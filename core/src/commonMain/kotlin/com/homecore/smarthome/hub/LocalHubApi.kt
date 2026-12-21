@@ -35,6 +35,7 @@ class LocalHubApi(
     override suspend fun command(type: String, body: JsonObject): JsonElement {
         val api = automation?.systemApi ?: throw com.homecore.smarthome.model.CommandFailedException("Not available without a HomeCore server")
         return try {
+            automation.features.handle(type, body, com.homecore.smarthome.system.Caller(isAdmin = true))?.let { return it }
             api.handle(type, body, com.homecore.smarthome.system.Caller(isAdmin = true)) ?: throw com.homecore.smarthome.model.CommandFailedException("Needs a HomeCore server")
         } catch (e: com.homecore.smarthome.system.SystemApiException) {
             throw com.homecore.smarthome.model.CommandFailedException(e.message ?: e.code)

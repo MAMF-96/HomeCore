@@ -176,6 +176,7 @@ private val DOMAIN_ICON: Map<String?, ImageVector> by lazy {
         "button" to Lucide.MousePointerClick, "counter" to Lucide.Hash, "timer" to Lucide.Timer, "schedule" to Lucide.Clock, "calendar" to Lucide.Calendar,
         "person" to Lucide.CircleDot, "device_tracker" to Lucide.MapPin, "zone" to Lucide.MapPin, "sun" to Lucide.Sun, "update" to Lucide.Download,
         "siren" to Lucide.ShieldAlert, "alarm_control_panel" to Lucide.Shield, "vacuum" to Lucide.Bot, "number" to Lucide.SlidersHorizontal,
-        "select" to Lucide.ListOrdered, "text" to Lucide.Type, "event" to Lucide.Zap,
+        "select" to Lucide.ListOrdered, "text" to Lucide.Type, "event" to Lucide.Zap, "water_heater" to Lucide.Thermometer, "humidifier" to Lucide.Droplets,
+        "valve" to Lucide.Droplets, "lawn_mower" to Lucide.Leaf, "image" to Lucide.Image, "date" to Lucide.Calendar, "time" to Lucide.Clock, "datetime" to Lucide.Calendar, "todo" to Lucide.ListOrdered,
     )
 }

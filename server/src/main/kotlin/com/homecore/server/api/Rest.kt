@@ -15,6 +15,7 @@ import com.homecore.server.MAX_REST_BODY_BYTES
 import io.ktor.http.HttpHeaders
 import io.ktor.server.response.respond
 import io.ktor.server.response.respondText
+import io.ktor.server.response.respondBytes
 import io.ktor.server.routing.Routing
 import io.ktor.server.routing.get
 import io.ktor.server.routing.post
@@ -70,6 +71,22 @@ fun Routing.restApi(ctx: ServerContext) {
                 call.respond(io.ktor.server.http.content.LocalFileContent(file.toFile(), ContentType.Application.OctetStream))
             }
         }
+        // Media and speech: authorised by the signed, short-lived token in the path (speakers cannot send a bearer token).
+        get("/media/{token}") {
+            when (val content = ctx.media?.serve(call.parameters["token"].orEmpty())) {
+                null -> call.respondJson(HttpStatusCode.NotFound, buildJsonObject { put("message", "Unknown or expired media URL") })
+                is com.homecore.server.media.MediaContent.File -> {
+                    call.response.headers.append(HttpHeaders.CacheControl, "no-store")
+                    call.response.headers.append("X-Content-Type-Options", "nosniff")
+                    call.respond(io.ktor.server.http.content.LocalFileContent(content.path.toFile(), ContentType.parse(content.mime)))
+                }
+                is com.homecore.server.media.MediaContent.Bytes -> {
+                    call.response.headers.append(HttpHeaders.CacheControl, "no-store")
+                    call.response.headers.append("X-Content-Type-Options", "nosniff")
+                    call.respondBytes(content.bytes, ContentType.parse(content.mime))
+                }
+            }
+        }
         authenticate(BEARER_PROVIDER) {
             restRoutes(ctx)
         }
@@ -113,7 +130,7 @@ private fun Route.restRoutes(ctx: ServerContext) {
             call.respondJson(HttpStatusCode.Forbidden, buildJsonObject { put("message", "Admin access required for this service.") })
             return@post
         }
-        ctx.callService(domain, service, body, ServiceTarget(), Context(userId = me.userId)).fold(
+        ctx.callService(domain, service, body, ServiceTarget(), Context(userId = me.userId, isAdmin = me.isAdmin, source = "rest")).fold(
             onSuccess = {
                 // Like HA: answer with the states the call addressed.
                 call.respondJson(HttpStatusCode.OK, JsonArray(ctx.resolveTargets(domain, body).map { ctx.visibleState(call.principal<Principal>()!!, it).toHaJson() }))

@@ -395,3 +395,77 @@ energy prefs and system settings are admin-only.
   the access token is never sent to any other. (HMAC with a per-installation secret, not Ed25519: the app's common code has
   no signature library on every target. An attacker who can relay a live challenge to the real server in real time is
   not stopped by this, as with any challenge-response.)
+
+## Phase 5: Assist, media, security, more domains, plugins
+
+WebSocket commands are listed by area; **admin** marks admin-only commands (the server answers `unauthorized`).
+
+- **Assist** (`conversation/process`, HA response shape; `conversation/agent/info`): built-in sentence templates in
+  English and Arabic (MSA plus common dialect verbs) with `{name}`, `{area}`, `{domain}`, numbers, colours and
+  temperatures; fuzzy names (about one typo in five letters), aliases and Arabic names (`friendly_name_ar`, device
+  Arabic names, area aliases); Arabic normalisation (diacritics, alef/ya/ta marbuta folding, Arabic-Indic digits,
+  clitics). Intents: HassTurnOn/Off/Toggle, HassLightSet, HassClimateSetTemperature, HassGetState, HassCoverOpen/Close,
+  HassMediaPause/Resume/Next, HassSetVolume, HassStartTimer/CancelTimer, HassShoppingListAddItem/HassListAddItem,
+  scenes, scripts and automations, plus "when … then …" automation drafting (returns `response.homecore.automation_draft`,
+  never saves). Answers name entities in the language of the request.
+  **Exposure**: Assist acts only on exposed entities (`assist/expose/list`; **admin** `assist/expose/set`,
+  `assist/aliases/set`). Defaults: everyday domains are exposed; alarm panels, cameras, persons and updates are not.
+  Locks, garage doors/gates and water valves (and entities listed in `confirm`) need a spoken "yes" in the same
+  conversation within 30 s (`response.homecore.requires_confirmation`). Alarm panels are never disarmed by voice.
+  Non-admins are also limited by the service ACL. Scripts, scenes and automations run by voice need a spoken "yes" too,
+  unless listed in `no_confirm`; the confirmation is kept per user and conversation (bounded, expires). Heavy commands
+  (`conversation/process`, `assist_pipeline/run`) are limited to 5 per second per connection (`rate_limited`).
+  Assist errors are generic; details go to the server log. `assist/expose/list` is **admin**.
+  **Admin** `assist/settings/get|set`: default language, custom sentences (validated), `intent_scripts` (speech template +
+  actions; admins may always run them, other users only with `allow_users: true`; entity or target fields may not use
+  `{item}`, `{text}` or `{list}` wildcard slots), `no_confirm`, Wyoming `stt` / `tts` endpoints (host and port set by an
+  admin only; connection errors are generic and logged). Timers: `homecore/assist/timers`; the `assist_timer_finished` event fires at the end.
+- **Pipeline**: `assist_pipeline/run` (`start_stage` `stt|intent`, `end_stage` `intent|tts`, `input.text` or
+  `input.audio` = base64 16 kHz 16-bit mono PCM, at most about 60 s) answers `result`, then events `run-start`,
+  `stt-start/end`, `intent-start/end`, `tts-start/end`, `error`, `run-end` on the same id.
+  `assist_pipeline/pipeline/list` describes the single `homecore` pipeline. STT/TTS use the Wyoming protocol over TCP
+  (JSON header line + data + payload; header ≤ 64 KiB, data ≤ 1 MiB, payload ≤ 16 MiB; 5 s connect and 30 s read
+  timeouts), e.g. `wyoming-whisper` on 10300 and `wyoming-piper` on 10200.
+- **Todo / shopping list**: `todo.*` entities (state = open items), services `todo.add_item|update_item|remove_item|
+  remove_completed_items|get_items`, `todo/item/list`, `todo/item/move`, `homecore/todo/lists|create`, **admin**
+  `homecore/todo/delete` (the shopping list cannot be deleted).
+- **Media**: `media_source/browse_media`, `media_source/resolve_media` and `media_player/browse_media` (HA BrowseMedia
+  shape). Local media lives in `HOMECORE_MEDIA_DIR` (default `<data>/media`). Ids are plain relative paths: `..`, hidden
+  names, backslashes and control characters are refused, and the real path (after links) must stay inside the folder.
+  Only files whose first bytes are audio, video or an image are listed or served, with that type and `nosniff`.
+  `resolve_media` returns `/api/media/<token>`: HMAC-SHA256 signed, **valid 5 minutes**, key random per process; the
+  token is not logged. `media_player.play_media` accepts `media-source://` ids and hands the speaker an absolute LAN URL
+  (`HOMECORE_PUBLIC_HOST` or the LAN address). `tts.speak` (target `tts.homecore_piper`, `media_player_entity_id`,
+  `message`, optional `language`) synthesizes with the Wyoming TTS and plays the result on the speakers.
+- **Security domains**: **admin** `homecore/virtual/list|create|delete` creates virtual entities of the domains
+  cover (position, tilt), fan, vacuum, valve, humidifier, water_heater, select, number, text, date, time, datetime,
+  button, event, image, siren (auto-off duration), lawn_mower, update, lock (optional code) and alarm_control_panel
+  (manual alarm: arm home/away/night/vacation/custom bypass, arming/pending/trigger times, `code_arm_required`, numeric or
+  text code format). Codes are stored as PBKDF2-HMAC-SHA256 hashes, per user/name (**admin**
+  `alarm_control_panel/codes/set|remove`). Arming needs a code when `code_arm_required` is on or the panel is not disarmed;
+  disarming always needs a code; `alarm_trigger` needs an admin or a valid code; a panel with no codes is admin-only.
+  A code may be bound to one user (only that user or an admin can use it). The last code cannot be removed while
+  `code_arm_required` is on. Five wrong codes lock the attempts of that user and source for 60 s, doubling up to 15 min
+  (a panel-wide cap also applies); the lock survives restarts, and an admin lifts it with `alarm_control_panel/clear_lockout`.
+  The panel exposes `locked_out_until`. Lock codes have their own lockout per lock. Codes are never
+  returned (listings show `has_code` / `code_names`), never put into `call_service` events, logs or errors. Blueprint
+  `homecore/camera_motion_alarm.yaml`: motion while armed triggers the alarm.
+- **Plugins** (all **admin**): `homecore/plugins/list|install|uninstall|enable`, `homecore/plugins/keys/list|add|remove`,
+  `homecore/plugins/catalog/get|set|refresh|install`; `homecore/plugins/cards` (any user) lists card presets of enabled
+  plugins. A plugin is a YAML/JSON manifest (`id`, `version` semver, `author`, `permissions`, sections `blueprints`,
+  `dashboards` (url_path `plugin-*`), `cards`, `template_entities`, `virtual_entities` (no locks/alarms/codes),
+  `rest_sensors` (https GET to hosts named in `rest:<host>` permissions, ≥ 30 s), `command_line_sensors` (argv, no
+  shell; refused unless the operator sets `HOMECORE_ALLOW_COMMAND_LINE=1`), `wyoming` (offered endpoints, applied only by
+  an admin), `sentences`). Unknown keys and sections without their permission are refused. **No code is loaded.**
+  `homecore/plugins/inspect` (catalog id or manifest) shows what a plugin asks for; install, update and catalog install
+  require `accepted_permissions` equal to the manifest's `permissions` (otherwise `consent_required`). Install needs an
+  Ed25519 signature (base64, over the exact manifest bytes) by a trusted key, or `allow_unsigned: true` for a local
+  import. A key is trusted only for the plugin ids given in `keys/add` `plugin_ids` (required); removing it disables
+  those plugins. Plugin intents are namespaced `plugin:<id>:<intent>`; names that clash with built-in intents or admin
+  intent scripts are refused. A failed update restores the previous version. `rest_sensors` may not reach private,
+  loopback or link-local addresses. Command lines run with a 15 s limit and only `PATH` and `LANG` in the environment. Downgrades are refused; disable and uninstall remove everything the plugin created; an
+  `update.plugin_<id>` entity shows catalog updates. The catalog index URL is off by default and must be https.
+- **Suggestions** (**admin**): `homecore/suggestions/list|dismiss` from the last 14 days of the recorder: time or sun
+  routines, presence-based scenes (off when everyone leaves, on when someone arrives after dark), energy insights
+  (left on at 3 am, on for hours while away). Entities already used by an automation are skipped; nothing leaves the server.
+- **Repairs**: **admin** `repairs/fix` (`issue_id` `integration_failed:<id>`, `action` `retry|disable`).

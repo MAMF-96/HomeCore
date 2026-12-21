@@ -54,10 +54,14 @@ class ServerHarness(
     val statistics = com.homecore.server.recorder.Statistics(recorder)
     val notifyTargets = com.homecore.server.notify.NotifyService(automation.notifications, store, http).also { it.start() }
     val mobile = com.homecore.server.notify.MobileService(automation.notifications, automation.presence, store).also { it.start() }
+    val dashboardStore = com.homecore.smarthome.dashboard.DashboardStore(store)
+    val mediaDir: java.nio.file.Path = dbDir.resolve("media")
+    val media = com.homecore.server.media.MediaService(mediaDir)
+    val plugins = com.homecore.server.plugins.PluginService(store, automation, dashboardStore)
     val ctx = ServerContext(
         entities, auth, locationName = "Test home", recorder = recorder, hub = hub, port = 8123,
         trustedProxies = trustedProxies, setupCode = SetupCode.of(setupCodeText, setupFile), sessionRecheckMillis = recheckMillis,
-        dashboards = com.homecore.smarthome.dashboard.DashboardStore(store),
+        dashboards = dashboardStore, plugins = plugins, media = media, store = store,
         backups = backups, statistics = statistics, notifyTargets = notifyTargets, mobile = mobile,
         energy = com.homecore.server.system.EnergyStore(store), restart = { restarts.incrementAndGet() },
     )
